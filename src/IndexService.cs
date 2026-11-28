@@ -225,6 +225,12 @@ namespace HallowFind
             }
             catch { }
         }
+        // v1.3: the watched folder + the event's relative name, joined without any path-length check (long paths are fine here)
+        internal static string WatchPath(string folder, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return folder;
+            return folder.EndsWith("\\") ? folder + name : folder + "\\" + name;
+        }
         bool Watch(string path, bool sub)
         {
             if (stopping) return false;
@@ -234,10 +240,13 @@ namespace HallowFind
                 var fw = new FileSystemWatcher(path) { IncludeSubdirectories = sub, InternalBufferSize = 64 * 1024,
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Size | NotifyFilters.LastWrite | NotifyFilters.Attributes };
                 var top = path;
-                fw.Created += (s, e) => { Enqueue(K.Path, e.FullPath, null); if (!sub) TopLevelMaybe(e.FullPath); };
-                fw.Changed += (s, e) => Enqueue(K.Path, e.FullPath, null);
-                fw.Deleted += (s, e) => { Enqueue(K.Path, e.FullPath, null); if (!sub) Unwatch(e.FullPath); };
-                fw.Renamed += (s, e) => { Enqueue(K.Rename, e.OldFullPath, e.FullPath); if (!sub) { Unwatch(e.OldFullPath); TopLevelMaybe(e.FullPath); } };
+                // v1.3: paths are joined by hand - RenamedEventArgs.OldFullPath runs the old 260-character path check and threw
+                // PathTooLongException on the watcher's thread (which closed the app) when something with a long path was renamed.
+                // Each handler also swallows anything else, so one odd event can never take the app down.
+                fw.Created += (s, e) => { try { var p = WatchPath(top, e.Name); Enqueue(K.Path, p, null); if (!sub) TopLevelMaybe(p); } catch { } };
+                fw.Changed += (s, e) => { try { Enqueue(K.Path, WatchPath(top, e.Name), null); } catch { } };
+                fw.Deleted += (s, e) => { try { var p = WatchPath(top, e.Name); Enqueue(K.Path, p, null); if (!sub) Unwatch(p); } catch { } };
+                fw.Renamed += (s, e) => { try { var o = WatchPath(top, e.OldName); var n = WatchPath(top, e.Name); Enqueue(K.Rename, o, n); if (!sub) { Unwatch(o); TopLevelMaybe(n); } } catch { } };
                 fw.Error += (s, e) =>
                 {
                     if (e.GetException() is InternalBufferOverflowException) { Interlocked.Increment(ref Overflows); Enqueue(K.Overflow, top, sub ? null : "shallow"); return; }

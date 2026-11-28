@@ -17,6 +17,15 @@ namespace HallowFind.Tests
     public static class Run
     {
         static int pass, fail;
+        static void LongPathEvents()
+        {
+            var deep = @"C:\Test\" + string.Join("\\", Enumerable.Repeat(new string('d', 60), 5));   // made-up, never touched on disk
+            var name = new string('n', 120) + ".txt";
+            string joined = null, err = null;
+            try { joined = IndexService.WatchPath(deep, name); } catch (Exception e) { err = e.GetType().Name; }
+            Ok(err == null && joined == deep + "\\" + name && joined.Length > 260, "watcher paths over 260 characters are joined without the old path check (" + (err ?? (joined.Length + " chars")) + ")");
+            Ok(IndexService.WatchPath(@"C:\", "a.txt") == @"C:\a.txt" && IndexService.WatchPath(@"D:\x", "y") == @"D:\x\y" && IndexService.WatchPath(@"D:\x", null) == @"D:\x", "watcher paths: drive roots, folders and an empty name");
+        }
         static void Ok(bool c, string name) { if (c) { pass++; Console.WriteLine("ok   " + name); } else { fail++; Console.WriteLine("FAIL " + name); } }
         static string Dir, Root;
         static readonly List<string> madeFiles = new List<string>(), madeDirs = new List<string>();
@@ -61,6 +70,7 @@ namespace HallowFind.Tests
                 PipeAndStatus();
                 RemovableAndNetwork();
                 Tests12.All(Ok);   // tests\FindTests12.cs (1.2)
+                LongPathEvents();  // 1.3: renames with paths over 260 characters no longer close the app
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
