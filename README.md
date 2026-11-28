@@ -5,6 +5,29 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.1
+
+- **Search one folder**: `HallowFind.exe --in "<folder>" [text]` (and `open-in <folder>` on the pipe, for Hallow Files' "Open in
+  Hallow Find") opens the bar scoped to that folder - a chip in the box, only files and folders under it, newest first while
+  nothing is typed. Backspace on an empty box (or the chip's x) searches everywhere again. The pipe still never returns a path.
+- **USB drives, memory cards and network folders**, opt-in: switch a removable drive on in Settings and it's indexed whenever
+  it's plugged in (remembered by its volume serial number, whatever letter it gets), watched while present and dropped from the
+  index when it's pulled out. Network folders (`\\server\share` or a mapped letter) only when you add them: walked again every
+  30 minutes on the side (the old list answers until the new one is swapped in), watched only when the server supports change
+  notifications, left out while they don't answer.
+- **`regex:`** - a .NET regular expression on the name (any case), with other filters or words; a per-name timeout (250 ms) and
+  a 2 s budget for the whole search stop a runaway pattern, and the bar says the results are partial.
+- **Typo-tolerant apps**: `notpad`, `fierfox`, `calcualtor`, `visul studio` still find the app (exact matches always rank first).
+- **Preview pane** (Ctrl+P or Settings, off by default): Windows' own thumbnail for pictures, videos and PDFs (taken off the UI
+  thread), the first lines of text files, size and dates; item counts for folders.
+- **Result actions**: Ctrl+C copies the file (paste it in Explorer), Alt+Enter shows Properties, Delete moves it to the Recycle
+  Bin through the shell's own `IFileOperation` (asks first; undo works in Explorer), right-click / the menu key for Open with...
+  (Windows' dialog - it never changes your defaults) and **Open in Hallow Files** when it's installed.
+- **Leaner and quicker**: the index keeps each name once, folded to one byte per character plus one "upper case" bit (names with
+  characters beyond Latin-1 keep their text as well) - **49.9 bytes per entry instead of 79.8** on the 1.5 million entry test
+  index (71 MB instead of 114 MB). `path:` / `in:` no longer build a folder-path cache: one pass over the folder tree with a KMP
+  matcher - the first such query takes **~8-25 ms instead of ~100 ms**. `index.bin` is unchanged (format "HFIX" v1).
+
 ## The search bar
 
 - **Alt+Space** by default (the launcher key PowerToys Run made familiar). `RegisterHotKey` decides: if another app already
@@ -20,7 +43,13 @@ no service, and the index never leaves this PC. Part of the Hallow family (tray 
 | Tab / Shift+Tab | next / previous group |
 | Enter | open: run an app, open a file or folder, open a settings page, run a Hallow command, copy a sum's answer |
 | Ctrl+Enter | open the containing folder (Explorer with the file selected) |
+| Ctrl+C | copy the file itself (on a file or folder; with text selected in the box it copies the text) |
 | Ctrl+Shift+C | copy the path |
+| Alt+Enter | Properties (Windows' own window) |
+| Delete | move it to the Recycle Bin - asks first (only with the caret at the end of the box, so Delete still edits text) |
+| right-click / menu key / Shift+F10 | Open, Open the folder it's in, Open with..., Open in Hallow Files, Copy, Copy path, Recycle Bin, Properties |
+| Ctrl+P | show / hide the preview pane |
+| Backspace on an empty box | leave the folder scope (`--in`) |
 | Esc / clicking elsewhere | close |
 
   There's no "run as administrator": Hallow Find never elevates anything.
@@ -42,9 +71,12 @@ Everything is fast because it reads the NTFS master file table and the USN chang
    (the same game detection as Hallow Mixer and Hallow Display: an exe in a game library, or Windows' "full-screen app in
    front").
 2. **Keep it in compact memory**: parallel arrays instead of an object per file - parent index, name offset / length into one
-   character pool, a second pool with every name folded to one byte per character for fast case-insensitive matching, flags,
-   size, modified time (minutes), and first-child / next-sibling links for finding a path without a dictionary. Parents
-   always come before their children. Roughly **85 bytes per entry** with real names (16 characters on average): about **130 MB for 1.6 million**.
+   pool where every name is folded to one byte per character (lower case; Latin-1 characters as themselves, anything else
+   hashed and checked again exactly) for fast case-insensitive matching, one "upper case" bit per character that gives the
+   original name back, flags, size, modified time (minutes), and first-child / next-sibling links for finding a path without a
+   dictionary. Names with characters beyond Latin-1 (CJK, Greek, emoji ...) also keep their own text. Parents always come
+   before their children. About **32 bytes per entry plus 1.125 per name character**: **~50 bytes per entry** with 16-character
+   names, about **80 MB for 1.6 million** (1.0 kept a UTF-16 copy of every name as well: ~80-85 bytes per entry).
 3. **Save** it to `%LOCALAPPDATA%\HallowFind\index.bin` (local, never roams) after each walk, every 10 minutes when it changed,
    and on quit - **0.1 s** to save or load 1.6 million entries. The next start answers searches at once from the saved
    index; then (unless switched off) one background walk catches what changed while Hallow Find was closed - the old index
@@ -55,6 +87,10 @@ Everything is fast because it reads the NTFS master file table and the USN chang
    replayed safely; a new folder is listed with everything in it, a renamed folder keeps its contents. Events that arrive
    during a walk are replayed on the new index before it goes live.
 5. **Rebuild index** (Settings, tray, Hub, `rebuild` on the pipe) walks everything again from scratch; search keeps working.
+6. **Drives that come and go** (checked every 4 s, off the UI thread): a removable drive you switched on is walked when it
+   appears and dropped when it goes; switching a fixed drive on or off walks or drops just that drive. Network folders you added
+   are asked every minute whether they answer (5 s limit, never on the UI thread) and walked again every 30 minutes into a
+   separate index that's swapped in when it's done; a share whose server supports change notifications also gets one watcher.
 
 ### Searching
 
@@ -62,11 +98,18 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   out; a word with a backslash matches the **whole path** (`src\app`).
 - Filters: `ext:pdf;docx` / `*.psd`, `folder:` (folders only), `file:` (files only), `folder:<text>` or `in:<text>` (inside a
   folder whose path has it), `path:<text>`, `size:>100mb` / `size:<1kb` / `size:10mb..1gb` / `size:empty|tiny|small|medium|large|huge|gigantic`
-  (1 KB = 1024 bytes, like Explorer), `modified:today|yesterday|week|month|year` / `modified:>2025-01-01` / `dm:2024` / `dm:2025-03`.
+  (1 KB = 1024 bytes, like Explorer), `modified:today|yesterday|week|month|year` / `modified:>2025-01-01` / `dm:2024` / `dm:2025-03`,
+  `regex:<pattern>` (case-insensitive .NET regex on the name; `regex:"a b"` when it has spaces).
   A filter that doesn't make sense is shown under the box instead of being guessed.
+- **One folder**: `HallowFind.exe --in "<folder>" [text]` or `open-in <folder>` on the pipe - only what's under that folder (one
+  pass from the folder's slot on: parents come before children).
 - One pass over the folded names, split across the CPU cores (`Parallel.For` over blocks of 32k entries); matches go into one
   reused buffer, the best results into a small heap per block. **While you type**, a query that only adds letters re-checks
-  just the previous query's matches. `path:` / `in:` use a folder-path cache that's rebuilt only when folders change.
+  just the previous query's matches. `path:` / `in:` run a KMP matcher down the folder tree once (each folder carries its
+  parent's match state, so a match can span folder names) - no folder-path strings are built; the last few results are kept
+  until folders change.
+- `regex:` builds the name string for each candidate, so it's the slow filter (tens of ms on 300,000 names); each name gets 250 ms
+  and the whole search 2 s before it stops and says the results are partial.
 - **Ranking**: exact name, then exact name without the extension, then names starting with the first word, words at word
   starts; folders slightly up; **recently modified** up (a day, a week, a month, a year); **deep paths** and noisy places
   (AppData, node_modules, .git, Windows, ProgramData ...) down; shorter names first.
@@ -76,15 +119,19 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 - **Real `C:\` walk** on the development PC (read-only, one time, `--time-walk`): **45.9 s** for **1,593,386 entries**
   (1,403,923 files, 189,463 folders; 120 unreadable folders skipped), index.bin 82 MB, save 0.10 s, load 0.09 s; searches on it:
   median 5.4 ms, p95 12.8 ms. A second start loads that in a tenth of a second.
-- **Synthetic 1.5 million entries** (`tests\FindTests.exe`): fresh queries median **~4.5 ms**, p95 **~7.5 ms**; typing
-  keystroke by keystroke median **~4 ms**, p95 **~8 ms** (12-core Ryzen desktop; search is split across cores, so a 4-core laptop is roughly 2-3x slower - still well inside 30 ms). The one slow case is the first `path:` / `in:`
-  query after folders change (~100 ms at this size), which builds the folder-path cache.
+- **Synthetic 1.5 million entries** (`tests\FindTests.exe`): fresh queries median **~2-5 ms**, p95 **~4-8 ms**; typing
+  keystroke by keystroke median **~1-4 ms**, p95 **~4-8 ms** (12-core Ryzen desktop, depending on what else runs; search is split
+  across cores, so a 4-core laptop is roughly 2-3x slower - still well inside 30 ms). index.bin 72 MB, save / load 0.07-0.1 s.
+- **1.0 -> 1.1 on the same synthetic index**: memory **79.8 -> 49.9 bytes per entry** (114 -> 71 MB on the heap, 15.9-character
+  names); the first `path:` query **~92-104 ms -> ~14-26 ms**, the first `in:` query after a folder change **~92-114 ms -> ~7-16 ms**
+  (same match counts). Ordinary searches didn't get slower: they scan the same folded bytes as before.
 
 ## Apps, sums, the web, settings, Hallow commands
 
 - **Apps**: Windows' own app list (`shell:AppsFolder` through `IShellItem` / `IEnumShellItems` - the same list as Start's "All
   apps": desktop programs and Store / packaged apps) plus the Start menu shortcuts (all users and yours) so Ctrl+Enter can open
-  the program's folder. Matched by name or initials (`vsc` -> Visual Studio Code). Launched through the shell
+  the program's folder. Matched by name or initials (`vsc` -> Visual Studio Code), and with a typo or two (`notpad`, `fierfox`:
+  1 edit for words of 3-5 letters, 2 for longer ones; a swapped pair counts as one; exact matches rank first). Launched through the shell
   (`shell:AppsFolder\<id>`), exactly like Start. Apps you launch from here often or lately rank higher (counts in settings.json).
   Icons from the shell; file icons by extension only (files are never opened).
 - **Calculator**: `+ - * / ^ ( )`, `%` (`200 + 15%` = 230, `15% of 80` = 12), `sqrt` / `√`, `sin cos tan` (degrees), `log ln exp
@@ -110,6 +157,11 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   `$WINDOWS.~BT`, `$Windows.~WS`, `$SysReset`, `Config.Msi`, `Recovery`, `MSOCache`, page / hibernation / swap files,
   **other people's profiles** (everything in `C:\Users` except yours and Public), Hallow Find's own index folder, and anything
   Windows won't let you read. **"Don't index these folders"** in Settings removes a folder from the index at once.
+- **USB drives, memory cards and network folders** are never indexed unless you switch them on / add them in Settings.
+- The **preview pane** is off by default; when on, it reads only the selected file (a thumbnail from Windows' own thumbnail
+  cache, or the first 16 KB of a text file) and nothing is kept. File-type icons in the list are still by extension only.
+- **Delete** always asks, and goes to the Recycle Bin (Explorer can undo it). Open with... hides "Always use this app", so it
+  never changes your default apps.
 - **Nothing private over the pipe**: there is deliberately no `search` command; `status` and `status.json` hold **counts and
   states only** (no file name, folder, path or search text). Crash reports stay on this PC and hold only what broke.
 
@@ -120,16 +172,18 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 
 | Command | Reply |
 |---|---|
-| `ping` | `ok {"app":"Find","version":"1.0","look":"dark"}` |
+| `ping` | `ok {"app":"Find","version":"1.1","look":"dark"}` |
 | `status` | `ok <status.json>` |
 | `open` / `open settings\|index\|tips` | `ok` - the search bar / the settings window |
+| `open-in <folder>` | `ok` - the search bar scoped to that folder (a full path to an existing folder), or `error not a folder`. The reply never holds a path or a result. `HallowFind.exe --in "<folder>" [text]` sends `open-in <folder><TAB><text>` when Find already runs |
 | `rebuild` | `ok {"started":true,"indexState":"refreshing"}` |
 | `search ...` | `error not available over the pipe - file names and searches stay inside Hallow Find` |
 | `menu` / `invoke <id>` | Hub's tray menu: `search`, `rebuild`, `settings` |
 | `quit` | `ok`, then it saves the index and exits |
 
 - **status.json** (`%APPDATA%\HallowFind`): `app`, `version`, `updated`, `running`, `indexState` (loading / building / refreshing /
-  ready / paused), `entries`, `files`, `folders`, `drives` (a count), `progress` (-1 = unknown), `scanned`, `pausedForGame`,
+  ready / paused), `entries`, `files`, `folders`, `drives` (a count), `removableDrives`, `networkShares`, `networkUnwatched`
+  (counts), `progress` (-1 = unknown), `scanned`, `pausedForGame`,
   `lastRebuild`, `lastRebuildSeconds`, `watchers`, `changesHandled`, `excludedFolders` (a count), `apps` (a count), `hotkey`,
   `hotkeyFallback`, `webEngine`, `trayHosted`, `look`, `lastCrash`.
 - Hub's one tray icon (`tray-host`, `notify Find\t...`), `theme.json` mode + accent (own accent gold `#F2C14E`), crash reports in
@@ -153,6 +207,13 @@ Everything is fast because it reads the NTFS master file table and the USN chang
     **`%LOCALAPPDATA%\HallowFind`** (the index - every file name on the PC) always, and say so: "Its file index is removed too."
     Call `HallowFind.exe --cmd quit` before stopping the process (the package's `Uninstall.ps1` does both).
   - Note on Alt+Space: if Setup also installs PowerToys-style launchers, mention that Find falls back to Ctrl+Alt+Space.
+- **Hallow Files** (1.1 - nothing it *must* change: `index.bin` is still "HFIX" v1, byte for byte the same layout)
+  - `src\App.cs` `OpenInFind(dir)`: send **`open-in <dir>`** instead of `open` (the bar opens scoped to that folder - drop the
+    "add in:<name>" hint), and when Find isn't running start `HallowFind.exe --in "<dir>"` instead of the bare exe.
+  - The index can now have roots that aren't drive letters or test folders: a removable drive's letter (only while it's plugged
+    in and switched on) and **network shares as `\\server\share`** (Files' `FindIndex.Find` already matches any root by prefix).
+    Network roots can be up to 30 minutes behind - Files already checks results against the disk.
+  - Optional: Files' own result actions could call Find's `open-in` for "Search in this folder" from its context menu.
 - **Hallow Remote** - a small "Find" panel: index state and counts from `status` (`entries`, `indexState`, `progress`),
   "Rebuild index" (`rebuild`), "Open search on the PC" (`open`). **No remote file search**: the pipe has no command that returns
   file names or paths, on purpose; if that's ever wanted it needs an explicit opt-in setting in Find first.
@@ -164,8 +225,10 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 - **Changes are caught a little later**: `FileSystemWatcher` events are batched (~150-550 ms), and when Windows' buffer
   overflows the affected top-level folder is listed again, which can take seconds for a big one. Changes made **while Hallow
   Find isn't running** are caught by the background walk after the next start (Everything reads them from the journal).
-- No folder sizes, no content search, no network shares or removable drives, no regex (yet - see ROADMAP).
-- Memory: ~80-90 bytes per entry (about 130 MB for 1.6 million) - Everything is leaner.
+- No folder sizes and no content search (yet - see ROADMAP). Network shares are walked, not journaled: without change
+  notifications from the server they're up to 30 minutes behind; a removable drive is walked again each time it's plugged in.
+- `regex:` is much slower than words (it builds each name as a string) and stops after 2 s on a huge index.
+- Memory: ~50 bytes per entry (about 80 MB for 1.6 million) - closer to Everything, which is still leaner.
 - One-letter queries match most of the index: they're still fast, but the "N of M" count is mostly noise.
 - The search bar is WPF at the system DPI (sharp, positioned per monitor, but not re-scaled when monitors have different scales).
 - Packaged apps are launched through `explorer.exe shell:AppsFolder\<id>` (the documented shell route), not the app activation API.
@@ -175,15 +238,18 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 ```powershell
 .\build.ps1          # HallowFind.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\FindTests.exe
-tests\FindTests.exe  # 172 checks, ~20 s (includes the 1.5 M entry timing)
-HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data
+tests\FindTests.exe  # 264 checks, ~15 s (includes the 1.5 M entry timing and the 1.0 -> 1.1 memory / path: measurements)
+HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (19 per look)
+HallowFind.exe --in "<folder>" [text]          # the search bar scoped to one folder
 HallowFind.exe --time-walk C: <temp folder>    # developer timing: walks one drive read-only, writes numbers only, deletes its index copy
 ```
 
 Test mode (`HALLOW_FIND_TESTDIR` = data **and** index folder) indexes only folders inside the test folder, uses its own pipe and
 mutex, registers no hotkey, shows no tray icon, never checks for updates, and **never launches anything** (`RecordingLauncher`
-writes requests down); Hallow apps are made up (`FakeFamilyLink`). Tests delete every file and folder they make by name - never
-a recursive delete. Icons: `tools\gen-icons.ps1` copies Font Awesome Free path data from the sibling apps' `Icons.g.cs` (nothing
+writes requests down - Delete / Properties / Open with / Copy file / Open in Hallow Files too); Hallow apps are made up
+(`FakeFamilyLink`), drives are made up (`FakeDrives`: "USB sticks" and "network shares" are folders inside the test folder).
+The real `IFileOperation` delete is only exercised on temp files in the test folder (without the Recycle Bin), and refuses any
+path outside the test folder in test mode. Tests delete every file and folder they make by name - never a recursive delete. Icons: `tools\gen-icons.ps1` copies Font Awesome Free path data from the sibling apps' `Icons.g.cs` (nothing
 downloaded); `tools\make-icon.ps1` draws `src\hallow.ico`.
 
 Icons: Font Awesome Free 7.3.1 by Fonticons, Inc. - CC BY 4.0 (`FontAwesome-LICENSE.txt`).

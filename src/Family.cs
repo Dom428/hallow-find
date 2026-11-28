@@ -2,9 +2,10 @@
 // "HallowFind.exe --cmd <line>" for scripts, and status.json for apps that only read. Only this Windows user can open the pipe,
 // never over the network. Nothing private goes over it: counts and states only - never a file name, path or search text.
 // There is deliberately no "search" command: file names stay inside Hallow Find.
-//   ping                       -> ok {"app":"Find","version":"1.0","look":"dark"}
+//   ping                       -> ok {"app":"Find","version":"1.1","look":"dark"}
 //   status                     -> ok <the same JSON as status.json>
 //   open [settings|index|tips] -> ok (no page = the search bar)
+//   open-in <folder>           -> ok / error not a folder (the search bar scoped to that folder; --in adds "<TAB>text")
 //   rebuild                    -> ok {"started":true}   (a full re-walk of every drive; search keeps working meanwhile)
 //   menu / invoke <id>         -> Hallow Hub's one tray icon (same format as Mixer / Clips / Capture / Display)
 //   quit                       -> ok (then saves the index and exits)

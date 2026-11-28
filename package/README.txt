@@ -1,16 +1,28 @@
-HALLOW FIND - instant search for Windows 11
+HALLOW FIND 1.1 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
 
+NEW IN 1.1
+- Search one folder: HallowFind.exe --in "C:\some\folder" (Hallow Files' "Open in Hallow Find" uses this). Backspace in the
+  empty box searches everywhere again.
+- USB drives and memory cards: switch one on in Settings > Index and it's indexed whenever it's plugged in. Network folders
+  (\\server\share): add them there too; they're refreshed every 30 minutes.
+- regex:^img_\d{4}  - a regular expression on the name (stopped after 2 seconds if it runs away).
+- Apps are found even with a typo (notpad, fierfox).
+- Ctrl+P shows a preview of the selected file (off by default).
+- On a file: Ctrl+C copies the file, Alt+Enter shows Properties, Delete moves it to the Recycle Bin (asks first), right-click
+  for Open with... and Open in Hallow Files.
+- The index takes about 40% less memory.
+
 SEARCH
 - Press Alt+Space anywhere (or click the tray icon). If another app already uses Alt+Space - PowerToys Run does - Hallow Find
   uses Ctrl+Alt+Space instead and says so in Settings. Pick your own key in Settings (Windows' own Win+ keys are refused).
 - Type: files and folders on every drive appear as you type, plus apps, Windows settings pages, Hallow commands, sums and a
   web search. Up / Down move, Tab jumps between groups, Enter opens, Ctrl+Enter opens the folder it's in, Esc closes.
-- Filters: ext:pdf   size:>100mb   modified:week   folder:   in:projects   path:src\main   -word   "exact words"
+- Filters: ext:pdf   size:>100mb   modified:week   folder:   in:projects   path:src\main   regex:\d{4}   -word   "exact words"
 - Sums and units: 2*(3+4)^2   200 + 15%   sqrt 2   10 km to mi   5 GB in MB   100 f to c   70 kg   (Enter copies the answer)
 - The web: g weather (Google), ddg (DuckDuckGo), b (Bing), br (Brave), ? (your engine)
 - Hallow commands: > night   - whatever the running Hallow apps offer in Hallow Hub's menu
@@ -21,12 +33,13 @@ THE INDEX
   files change, and saved so the next start is instant.
 - It never needs admin rights. That's also why the first index takes a minute or so (programs like Everything read the
   drive's master file table directly, which needs admin), and why a change can take a moment to show up.
-- Left out: the Recycle Bin, Windows' component store and update caches, other people's profiles, and any folder you add
-  under "Don't index these folders".
+- Left out: the Recycle Bin, Windows' component store and update caches, other people's profiles, any folder you add
+  under "Don't index these folders", and USB drives and network folders unless you switch them on.
 
 PRIVACY
 - The index stays on this PC (%LOCALAPPDATA%\HallowFind\index.bin). It's never synced, uploaded or sent.
 - Other Hallow apps only see counts (how many files, whether it's indexing) - never a file name, path or search.
+- The preview reads only the file you select, and only while it's switched on.
 
 UNINSTALL
 Windows Settings > Apps > Hallow Find > Uninstall. The file index is always removed.

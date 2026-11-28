@@ -127,7 +127,34 @@ namespace HallowFind
                 var root = d.Key;
                 dr.Children.Add(Ui.Switch(d.Value, !c.S.SkipDrives.Contains(root, StringComparer.OrdinalIgnoreCase), on => { c.SetDrive(root, on); }));
             }
-            dr.Children.Add(Ui.Small(Paths.TestMode ? "Test mode indexes only folders inside the test folder." : "Fixed drives only (no USB sticks, network shares or optical drives). Turning a drive on or off walks the drives again."));
+            dr.Children.Add(Ui.Small(Paths.TestMode ? "Test mode indexes only folders inside the test folder." : "Turning a drive on or off walks (or drops) just that drive."));
+            // removable drives: opt in per drive (remembered by its volume serial number, so it works whatever letter it gets)
+            dr.Children.Add(new TextBlock { Text = "USB drives and memory cards", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 14, 0, 4) });
+            var rem = c.RemovableChoices();
+            if (rem.Count == 0) dr.Children.Add(Ui.Small("None plugged in. Plug one in and it shows up here - it's only indexed if you switch it on."));
+            foreach (var t in rem)
+            {
+                var id = t.Item1;
+                dr.Children.Add(Ui.Switch(t.Item2 + (t.Item4 ? "   - index while it's plugged in" : ""), t.Item3, on => { c.SetRemovable(id, on); Refresh(); }));
+            }
+            dr.Children.Add(Ui.Small("A drive you switch on is indexed whenever it's plugged in (and watched for changes) and leaves the index when it's pulled out."));
+            // network shares: only the ones you add; walked again now and then, watched only if the server supports it
+            dr.Children.Add(new TextBlock { Text = "Network folders", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 14, 0, 4) });
+            if (c.S.NetworkShares.Count == 0) dr.Children.Add(Ui.Small("None. Network folders are never indexed unless you add them here."));
+            foreach (var n in c.S.NetworkShares.ToList())
+            {
+                var share = n; var line = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                var rm = Ui.IconBtn("Remove", "Stop indexing this network folder", () => { c.RemoveNetworkShare(share); Refresh(); }); rm.Content = "Remove"; DockPanel.SetDock(rm, Dock.Right); line.Children.Add(rm);
+                var ic = Icons.Make("network-wired", 13, Ui.Res("Muted")); ic.Margin = new Thickness(0, 0, 8, 0); ic.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(ic, Dock.Left); line.Children.Add(ic);
+                line.Children.Add(new TextBlock { Text = share, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                dr.Children.Add(line);
+            }
+            var addRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var shareBox = new TextBox { Style = Ui.St("Field"), ToolTip = "\\\\server\\share or a mapped network drive letter (Z:)" };
+            var addShare = Ui.Btn("Add", "Index this network folder", () => { var err = c.AddNetworkShare(shareBox.Text); if (err != null) MessageBox.Show(this, err, "Hallow Find"); else Refresh(); });
+            addShare.Margin = new Thickness(8, 0, 0, 0); DockPanel.SetDock(addShare, Dock.Right); addRow.Children.Add(addShare); addRow.Children.Add(shareBox);
+            dr.Children.Add(addRow);
+            dr.Children.Add(Ui.Small("Walked again every " + c.S.NetworkRefreshMinutes + " minutes in the background (the old list keeps answering until the new one is ready); changes show up at once only when the server supports change notifications. A folder that doesn't answer is skipped until it does."));
             sp.Children.Add(Ui.Card(dr));
 
             var ex = new StackPanel(); ex.Children.Add(Ui.Label("DON'T INDEX THESE FOLDERS"));
@@ -191,6 +218,8 @@ namespace HallowFind
             hk.Children.Add(row);
             keyNote = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(110, 2, 0, 4) }; hk.Children.Add(keyNote);
             hk.Children.Add(Ui.Small("Click the box and press the keys you want; Backspace = no hotkey. Windows' own Win+ keys are refused. The tray icon (or Hallow Hub's) also opens the search bar."));
+            hk.Children.Add(Ui.Switch("Show a preview of the selected file on the right (Ctrl+P in the search bar)", s.Preview, v => { s.Preview = v; s.Save(); c.ApplyPreview(); }));
+            hk.Children.Add(Ui.Small("Off by default to keep the bar fast. Only the selected file is read: a thumbnail for pictures, videos and PDFs (Windows' own), the first lines of text files, size and dates."));
             sp.Children.Add(Ui.Card(hk));
             FillKey();
 
@@ -282,7 +311,9 @@ namespace HallowFind
                 new[] { "size:>100mb   size:<1kb", "bigger / smaller than (1 KB = 1024 bytes)" },
                 new[] { "size:10mb..1gb   size:huge", "between; or empty, tiny, small, medium, large, huge, gigantic" },
                 new[] { "modified:today   dm:week", "today, yesterday, week, month, year" },
-                new[] { "modified:>2025-01-01   dm:2024", "after a date; a year; a month (2025-03)" } }));
+                new[] { "modified:>2025-01-01   dm:2024", "after a date; a year; a month (2025-03)" },
+                new[] { "regex:^img_\\d{4}   regex:\"a b\"", "a regular expression on the name (any case; quote it when it has spaces). Stopped after 2 s" },
+                new[] { "HallowFind.exe --in \"<folder>\"", "the search bar for just that folder (Hallow Files' \"Open in Hallow Find\"); Backspace searches everywhere" } }));
             sp.Children.Add(table("EVERYTHING ELSE", new[] {
                 new[] { "= 2 * (3 + 4)^2", "a sum (Enter copies the answer); \"=\" only shows the calculator" },
                 new[] { "200 + 15%   15% of 80", "percentages" },
@@ -296,7 +327,11 @@ namespace HallowFind
                 new[] { "Tab   Shift+Tab", "next / previous group" },
                 new[] { "Enter", "open (run an app, open a file, copy a sum)" },
                 new[] { "Ctrl+Enter", "open the folder it's in" },
-                new[] { "Ctrl+Shift+C", "copy the path" },
+                new[] { "Ctrl+C   Ctrl+Shift+C", "copy the file (paste it in Explorer) / copy the path" },
+                new[] { "Alt+Enter", "Properties" },
+                new[] { "Delete", "move it to the Recycle Bin (asks first; the caret must be at the end of the box)" },
+                new[] { "right-click   menu key", "Open with..., Open in Hallow Files and the rest" },
+                new[] { "Ctrl+P", "show / hide the preview pane" },
                 new[] { "Esc", "close" } }));
         }
     }

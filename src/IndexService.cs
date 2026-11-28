@@ -27,6 +27,12 @@ namespace HallowFind
         public event Action Changed;                     // state / counts changed (may come from any thread)
         public DateTime? LastRebuild; public double LastRebuildSeconds;
         public int WalkerThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
+        public Func<string, string> RootKind = r => r.StartsWith(@"\\") ? "network" : "fixed";   // fixed | removable | network
+        public Func<string, bool> TryWatchNetwork = null;  // tests: pretend a share does / doesn't support change notifications
+        readonly HashSet<string> roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);       // what should be indexed now
+        readonly HashSet<string> unwatched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // network roots without a watcher
+        public List<string> CurrentRoots { get { lock (q) return roots.ToList(); } }
+        public int UnwatchedCount { get { lock (q) return unwatched.Count; } }
 
         Walker walker; FileIndex target; volatile bool walking, stopping;
         int expected;                                    // the old index's size while refreshing (for a progress estimate)
@@ -40,7 +46,7 @@ namespace HallowFind
         FileIndex savedIx; int savedVersion = -1;
         public long EventsHandled, Overflows;
 
-        enum K { Path, Rename, Overflow, Exclude, Include }
+        enum K { Path, Rename, Overflow, Exclude, Include, AddRoot, RemoveRoot, Refresh }
         class Ev { public K Kind; public string A, B; }
 
         public bool Walking { get { return walking; } }
@@ -63,15 +69,26 @@ namespace HallowFind
                 State = "loading"; Fire();
                 var sw = Stopwatch.StartNew();
                 FileIndex loaded = IndexFile == null ? null : FileIndex.Load(IndexFile);
-                var roots = RootsProvider();
-                StartWatchers(roots);
+                var want = RootsProvider();
+                lock (q) { roots.Clear(); foreach (var r in want) roots.Add(r); }
+                StartWatchers(want);
                 if (loaded != null)
                 {
                     Live = loaded; savedIx = loaded; savedVersion = loaded.Version;
                     LastRebuild = loaded.BuiltUtc; LastRebuildSeconds = loaded.BuildSeconds;
                     State = "ready"; Fire();
-                    bool sameRoots = loaded.RootPaths().OrderBy(x => x, StringComparer.OrdinalIgnoreCase).SequenceEqual(roots.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
-                    if (refreshAtStart || !sameRoots) StartWalk(false);
+                    if (refreshAtStart) StartWalk(false);
+                    else
+                    {
+                        // drives that came or went while closed (a USB stick, a share, a drive switched off): just those, not a full walk
+                        var had = loaded.RootPaths();
+                        lock (q)
+                        {
+                            foreach (var r in had) if (!want.Contains(r, StringComparer.OrdinalIgnoreCase)) pending.Add(new Ev { Kind = K.RemoveRoot, A = r });
+                            foreach (var r in want) if (!had.Contains(r, StringComparer.OrdinalIgnoreCase)) pending.Add(new Ev { Kind = K.AddRoot, A = r, B = "nowatch" });
+                        }
+                        wake.Set();
+                    }
                 }
                 else StartWalk(false);
             };
@@ -89,6 +106,13 @@ namespace HallowFind
                 walking = true; replay.Clear();
             }
             var roots = RootsProvider();
+            List<string> fresh;
+            lock (q)
+            {
+                fresh = roots.Where(r => !this.roots.Contains(r)).ToList();   // (a drive that came while nobody was looking)
+                this.roots.Clear(); foreach (var r in roots) this.roots.Add(r);
+            }
+            foreach (var r in fresh) WatchRoot(r);
             var w = new Walker { Ex = ExcludesProvider(), SkipHidden = SkipHidden(), Threads = WalkerThreads };
             w.Paused = () => GamePaused && !stopping;
             var t = new FileIndex(Math.Max(4096, Live == null ? 0 : Live.Count + 4096), Math.Max(65536, Live == null ? 0 : Live.PoolLen + 65536));
@@ -163,14 +187,32 @@ namespace HallowFind
         void Fire() { var c = Changed; if (c != null) try { c(); } catch { } }
 
         // ================================================================ watchers
-        void StartWatchers(List<string> roots)
+        void StartWatchers(List<string> roots) { foreach (var r in roots) WatchRoot(r); }
+        static string RootDir(string r) { return r.Length == 2 && r[1] == ':' ? r + "\\" : r; }
+        // local drives: one watcher for the drive's own files plus one per top-level folder. Network shares: one watcher for the
+        // whole share if the server supports change notifications; if not, the share is only walked again now and then.
+        void WatchRoot(string r)
         {
-            foreach (var r in roots)
+            var root = RootDir(r);
+            if (RootKind(r) == "network")
             {
-                var root = r.Length == 2 && r[1] == ':' ? r + "\\" : r;
-                Watch(root, false);
-                try { foreach (var d in Directory.GetDirectories(root)) TopLevel(d); } catch { }
+                bool ok = TryWatchNetwork != null ? TryWatchNetwork(r) && Watch(root, true) : Watch(root, true);
+                lock (q) { if (ok) unwatched.Remove(r); else unwatched.Add(r); }
+                return;
             }
+            Watch(root, false);
+            try { foreach (var d in Directory.GetDirectories(root)) TopLevel(d); } catch { }
+        }
+        void UnwatchRoot(string r)
+        {
+            var root = RootDir(r).TrimEnd('\\');
+            lock (watchers)
+                foreach (var p in byPath.Keys.ToList())
+                {
+                    var k = p.TrimEnd('\\');
+                    if (string.Equals(k, root, StringComparison.OrdinalIgnoreCase) || k.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) Unwatch(p);
+                }
+            lock (q) unwatched.Remove(r);
         }
         void TopLevel(string dir)
         {
@@ -183,10 +225,10 @@ namespace HallowFind
             }
             catch { }
         }
-        void Watch(string path, bool sub)
+        bool Watch(string path, bool sub)
         {
-            if (stopping) return;
-            lock (watchers) if (byPath.ContainsKey(path)) return;
+            if (stopping) return false;
+            lock (watchers) if (byPath.ContainsKey(path)) return true;
             try
             {
                 var fw = new FileSystemWatcher(path) { IncludeSubdirectories = sub, InternalBufferSize = 64 * 1024,
@@ -199,12 +241,14 @@ namespace HallowFind
                 fw.Error += (s, e) =>
                 {
                     if (e.GetException() is InternalBufferOverflowException) { Interlocked.Increment(ref Overflows); Enqueue(K.Overflow, top, sub ? null : "shallow"); return; }
-                    Unwatch(top); Enqueue(K.Path, top, null);   // the folder went away (or the drive did)
+                    Unwatch(top); Enqueue(K.Path, top, null);   // the folder went away (or the drive did, or the share stopped answering)
+                    var rn = top.TrimEnd('\\'); if (sub && RootKind(rn) == "network") lock (q) if (roots.Contains(rn)) unwatched.Add(rn);
                 };
                 fw.EnableRaisingEvents = true;
                 lock (watchers) { watchers.Add(fw); byPath[path] = fw; }
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
         // a new top-level folder: watch it, then list it once more (whatever was made inside before its watcher started)
         void TopLevelMaybe(string p) { try { if (Directory.Exists(p)) { TopLevel(p); Enqueue(K.Overflow, p, null); } } catch { } }
@@ -218,6 +262,25 @@ namespace HallowFind
             }
         }
 
+        // ---- drives coming and going (a USB stick plugged in or pulled out, a share added or removed, a drive switched on or off)
+        // Compares what should be indexed (RootsProvider) with what is, and queues just the difference. Any thread.
+        public void SyncRoots()
+        {
+            var want = RootsProvider();
+            lock (q)
+            {
+                if (stopping) return;
+                foreach (var r in want) if (!roots.Contains(r)) pending.Add(new Ev { Kind = K.AddRoot, A = r });
+                foreach (var r in roots.ToList()) if (!want.Contains(r, StringComparer.OrdinalIgnoreCase)) pending.Add(new Ev { Kind = K.RemoveRoot, A = r });
+                roots.Clear(); foreach (var r in want) roots.Add(r);
+            }
+            wake.Set();
+        }
+        // walk one root again on the side and swap it in when done (network shares, now and then)
+        public void RefreshRoot(string root) { lock (q) pending.Add(new Ev { Kind = K.Refresh, A = root.TrimEnd('\\') }); wake.Set(); }
+
+        // look at one path again soon (after the search bar moved it to the Recycle Bin)
+        public void Touch(string path) { Enqueue(K.Path, path.TrimEnd('\\'), null); }
         // tests: what Windows does when a watcher's buffer overflows
         public void SimulateOverflow(string dir) { Enqueue(K.Overflow, dir.TrimEnd('\\'), null); }
         void Enqueue(K kind, string a, string b)
@@ -278,9 +341,15 @@ namespace HallowFind
                     switch (e.Kind)
                     {
                         case K.Rename: Rename(ix, e.A, e.B, ex); seen.Remove(e.A); seen.Remove(e.B); break;
-                        case K.Overflow: if (e.B == "shallow") Shallow(ix, e.A, ex); else Rescan(ix, e.A, ex); seen.Clear(); break;
+                        case K.Overflow:
+                            if (RootKind(e.A.TrimEnd('\\')) == "network" && IsRootPath(ix, e.A)) RefreshNow(ix, e.A.TrimEnd('\\'));   // a whole share: walk it on the side
+                            else if (e.B == "shallow") Shallow(ix, e.A, ex); else Rescan(ix, e.A, ex);
+                            seen.Clear(); break;
                         case K.Exclude: ix.Lock.EnterWriteLock(); try { var id = ix.Find(e.A); if (id >= 0 && (ix.Flags[id] & FileIndex.FRoot) == 0) ix.Remove(id); } finally { ix.Lock.ExitWriteLock(); } break;
                         case K.Include: Sync(ix, e.A, ex, 0); break;
+                        case K.AddRoot: AddRootNow(ix, e.A, e.B != "nowatch"); seen.Clear(); break;
+                        case K.RemoveRoot: RemoveRootNow(ix, e.A); seen.Clear(); break;
+                        case K.Refresh: RefreshNow(ix, e.A); seen.Clear(); break;
                         default: if (seen.Add(e.A)) Sync(ix, e.A, ex, 0); break;
                     }
                 }
@@ -288,6 +357,42 @@ namespace HallowFind
             }
             if (ix.Deleted > Math.Max(20000, ix.Count / 4)) { ix.Lock.EnterWriteLock(); try { ix.Compact(); } finally { ix.Lock.ExitWriteLock(); } }
         }
+
+        static bool IsRootPath(FileIndex ix, string p) { ix.Lock.EnterReadLock(); try { return ix.RootNamed(p) >= 0; } finally { ix.Lock.ExitReadLock(); } }
+        void AddRootNow(FileIndex ix, string root, bool watch)
+        {
+            lock (q) if (!roots.Contains(root)) return;   // gone again before its turn came
+            int id;
+            ix.Lock.EnterWriteLock();
+            try { if (ix.RootNamed(root) >= 0) return; id = ix.AddRoot(root); }
+            finally { ix.Lock.ExitWriteLock(); }
+            if (watch) WatchRoot(root);
+            var w = new Walker { Ex = ExcludesProvider(), SkipHidden = SkipHidden(), Threads = Math.Min(2, WalkerThreads), Paused = () => GamePaused && !stopping };
+            walkingRoot = root; Fire();
+            try { w.Walk(ix, id, RootDir(root).TrimEnd('\\')); } finally { walkingRoot = null; }
+        }
+        void RemoveRootNow(FileIndex ix, string root)
+        {
+            UnwatchRoot(root);
+            ix.Lock.EnterWriteLock();
+            try { int id = ix.RootNamed(root); if (id >= 0) ix.Remove(id); }
+            finally { ix.Lock.ExitWriteLock(); }
+        }
+        // walk the root into a separate index, then swap its contents in at once (search never sees it half-listed)
+        void RefreshNow(FileIndex ix, string root)
+        {
+            int id; ix.Lock.EnterReadLock(); try { id = ix.RootNamed(root); } finally { ix.Lock.ExitReadLock(); }
+            if (id < 0) return;
+            var side = new FileIndex(); int sid;
+            side.Lock.EnterWriteLock(); try { sid = side.AddRoot(root); } finally { side.Lock.ExitWriteLock(); }
+            new Walker { Ex = ExcludesProvider(), SkipHidden = SkipHidden(), Threads = Math.Min(4, WalkerThreads + 1), Paused = () => GamePaused && !stopping }.Walk(side, sid, RootDir(root).TrimEnd('\\'));
+            if (stopping) return;
+            ix.Lock.EnterWriteLock();
+            try { id = ix.RootNamed(root); if (id >= 0) ix.Graft(id, side, sid); }
+            finally { ix.Lock.ExitWriteLock(); }
+            Interlocked.Increment(ref Refreshes);
+        }
+        public long Refreshes;
 
         static string ParentOf(string p) { int k = p.TrimEnd('\\').LastIndexOf('\\'); return k <= 0 ? null : p.Substring(0, k); }
         static string NameOf(string p) { var t = p.TrimEnd('\\'); int k = t.LastIndexOf('\\'); return k < 0 ? t : t.Substring(k + 1); }

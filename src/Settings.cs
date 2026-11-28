@@ -45,6 +45,7 @@ namespace HallowFind
         [DataMember] public string Hotkey;                      // null = Alt+Space, or Ctrl+Alt+Space when Alt+Space is taken; "" = none
         [DataMember] public string Engine = "google";           // google | duckduckgo | bing | brave
         [DataMember] public bool WebFallback = true;            // "Search the web for ..." at the end of every search
+        [DataMember] public bool Preview;                       // the preview pane on the right (Ctrl+P); off by default for speed
         [DataMember] public Dictionary<string, AppUse> Apps;    // app id -> how often / when it was launched from here (the "recent" boost)
         // ---- index
         [DataMember] public List<string> Excludes;              // "Don't index these folders" (full paths)
@@ -53,6 +54,9 @@ namespace HallowFind
         [DataMember] public bool PauseForGames = true;          // pause the walk while a game / full-screen app runs
         [DataMember] public bool RefreshAtStart = true;         // re-walk in the background after loading index.bin (catches changes made while closed)
         [DataMember] public List<string> TestRoots;             // test mode only: folders (inside the test folder) to index
+        [DataMember] public List<KnownDrive> Removable;         // USB sticks / SD cards you switched on (by volume serial), indexed while plugged in
+        [DataMember] public List<string> NetworkShares;         // \\server\share or a mapped letter you added
+        [DataMember] public int NetworkRefreshMinutes = 30;     // network shares are walked again this often
         // ---- family
         [DataMember] public bool UseHallowIcon = true;
         [DataMember] public bool UseHallowAccent = true;
@@ -61,7 +65,7 @@ namespace HallowFind
         [DataMember] public string LastCrashShown;
         [DataMember] public bool TrayHintShown;
 
-        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
+        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; NetworkRefreshMinutes = 30; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
 
         public void Fix()
         {
@@ -69,6 +73,11 @@ namespace HallowFind
             if (Excludes == null) Excludes = new List<string>();
             if (SkipDrives == null) SkipDrives = new List<string>();
             if (TestRoots == null) TestRoots = new List<string>();
+            if (Removable == null) Removable = new List<KnownDrive>();
+            if (NetworkShares == null) NetworkShares = new List<string>();
+            Removable = Removable.Where(d => d != null && !string.IsNullOrEmpty(d.Id)).GroupBy(d => d.Id, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+            NetworkShares = NetworkShares.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim().TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            NetworkRefreshMinutes = Math.Max(5, Math.Min(1440, NetworkRefreshMinutes <= 0 ? 30 : NetworkRefreshMinutes));
             if (!Web.Engines.ContainsKey(Engine ?? "")) Engine = "google";
             Excludes = Excludes.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim().TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             foreach (var k in Apps.Keys.ToList()) if (Apps[k] == null) Apps.Remove(k);

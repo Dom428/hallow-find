@@ -3,10 +3,15 @@
 // heap per block. While you type, a query that only adds letters to the last one re-checks just the last one's matches.
 // Ranking (higher first): exact name, name starts with the first word, words at word starts, folders a little up, recently
 // modified up, deep paths and "noisy" places (AppData, node_modules, .git, Windows ...) down, shorter names first.
+// path: / in: walk the folder tree once with a KMP matcher over the folded names (parents come before children, so one pass
+// carries each folder's match state down to its subfolders) - no folder-path strings are built. --in <folder> (a scope) keeps
+// only what's under one folder: also one pass from that folder's slot on. regex: runs .NET's Regex on the names with a
+// per-name timeout and a time budget for the whole search, so a runaway pattern can't freeze the search bar.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -20,6 +25,8 @@ namespace HallowFind
     public class FileHits
     {
         public int Total; public List<FileHit> Top = new List<FileHit>(); public double Ms; public bool Refined;
+        public bool ScopeMissing;      // the --in folder isn't in the index
+        public bool RegexStopped;      // regex: hit its time limit - the results are partial
     }
 
     // the last query's full match list, for refining while typing
@@ -38,6 +45,9 @@ namespace HallowFind
     public static class FileSearch
     {
         const int Block = 32768;
+        public static int RegexBudgetMs = 2000;                                       // the whole regex search
+        public static TimeSpan RegexMatchTimeout = TimeSpan.FromMilliseconds(250);    // one name
+        public const string RegexStoppedNote = "regex: took too long and was stopped - the results are partial (try a simpler pattern or add a filter)";
 
         sealed class Term { public byte[] F; public string Text; public bool Ascii; }
         static Term MakeTerm(string t) { bool a; var f = FileIndex.FoldText(t, out a); return new Term { F = f, Text = t, Ascii = a }; }
@@ -53,20 +63,20 @@ namespace HallowFind
                 if (f[p] != first) continue;
                 int k = 1; while (k < m && f[p + k] == tb[k]) k++;
                 if (k < m) continue;
-                if (!t.Ascii && !Exact(ix.Pool, p, t.Text)) continue;
+                if (!t.Ascii && !Exact(ix, i, p - off, t.Text)) continue;
                 return p - off;
             }
             return -1;
         }
-        static bool Exact(char[] pool, int p, string t)
+        static bool Exact(FileIndex ix, int i, int at, string t)
         {
-            for (int k = 0; k < t.Length; k++) if (char.ToLowerInvariant(pool[p + k]) != t[k]) return false;
+            for (int k = 0; k < t.Length; k++) if (char.ToLowerInvariant(ix.CharAt(i, at + k)) != t[k]) return false;
             return true;
         }
         static bool Boundary(FileIndex ix, int i, int pos)
         {
             if (pos <= 0) return true;
-            char c = ix.Pool[ix.NameOff[i] + pos - 1], d = ix.Pool[ix.NameOff[i] + pos];
+            char c = ix.CharAt(i, pos - 1), d = ix.CharAt(i, pos);
             return c == ' ' || c == '.' || c == '_' || c == '-' || c == '(' || c == '[' || c == '+' || c == ',' || (char.IsLower(c) && char.IsUpper(d)) || (char.IsLetter(c) != char.IsLetter(d));
         }
         // the name's extension is one of these (folded bytes, no allocation)
@@ -75,7 +85,7 @@ namespace HallowFind
             int off = ix.NameOff[i], len = ix.NameLen[i]; var f = ix.Fold;
             for (int p = off + len - 1; p > off && p >= off + len - 12; p--)
             {
-                if (ix.Pool[p] != '.') continue;
+                if (f[p] != (byte)'.') continue;
                 int el = off + len - p - 1;
                 foreach (var e in exts)
                 {
@@ -88,22 +98,86 @@ namespace HallowFind
             return false;
         }
 
-        // lower-case full paths of folders, built once per index version (only for path: / folder:<text> queries)
-        sealed class DirPaths { public FileIndex Ix; public int Version; public string[] P; }
-        static DirPaths dirCache;
-        static string[] FolderPaths(FileIndex ix)
+        // ---------------------------------------------------------------- folders whose path contains / ends with a text
+        // One pass in index order (parents first). The path of a folder is its parent's path + "\" + its name, so a KMP state per
+        // folder carries a match that spans folder names down the tree. Results are kept for the last few texts per folder version.
+        sealed class DirMatch { public FileIndex Ix; public int DirVersion; public string Key; public bool[] Has; }
+        static readonly List<DirMatch> dirMatches = new List<DirMatch>();
+        static readonly object dirGate = new object();
+        public static int DirPassCount;   // tests: how many passes ran (cache hits don't count)
+
+        // ends = true: "the folder's path ends with t"; otherwise "the folder's path contains t". t is lower case.
+        static bool[] Folders(FileIndex ix, string t, bool ends)
         {
-            var c = dirCache;
-            if (c != null && c.Ix == ix && c.Version == ix.DirVersion) return c.P;   // files coming and going don't change folder paths
-            var p = new string[ix.Count];
-            for (int i = 0; i < ix.Count; i++)
+            var key = (ends ? "E|" : "C|") + t;
+            lock (dirGate)
             {
-                if ((ix.Flags[i] & FileIndex.FDir) == 0 || (ix.Flags[i] & FileIndex.FDeleted) != 0) continue;
-                var name = ix.Name(i).ToLowerInvariant(); int par = ix.Parent[i];
-                p[i] = par < 0 || p[par] == null ? name : p[par] + "\\" + name;
+                foreach (var d in dirMatches) if (d.Ix == ix && d.DirVersion == ix.DirVersion && d.Key == key && d.Has.Length >= ix.Count) return d.Has;
             }
-            dirCache = new DirPaths { Ix = ix, Version = ix.DirVersion, P = p };
-            return p;
+            var has = FolderPass(ix, t, ends);
+            lock (dirGate)
+            {
+                dirMatches.RemoveAll(d => d.Ix != ix || d.DirVersion != ix.DirVersion);
+                dirMatches.Insert(0, new DirMatch { Ix = ix, DirVersion = ix.DirVersion, Key = key, Has = has });
+                while (dirMatches.Count > 4) dirMatches.RemoveAt(dirMatches.Count - 1);
+            }
+            return has;
+        }
+        static bool[] FolderPass(FileIndex ix, string t, bool ends)
+        {
+            Interlocked.Increment(ref DirPassCount);
+            int n = ix.Count; var has = new bool[n];
+            bool ascii; var pat = FileIndex.FoldText(t, out ascii); int m = pat.Length;
+            var flags = ix.Flags; var par = ix.Parent; var fold = ix.Fold; var off = ix.NameOff; var lens = ix.NameLen;
+            if (m == 0) { for (int i = 0; i < n; i++) if ((flags[i] & FileIndex.FDir) != 0 && (flags[i] & FileIndex.FDeleted) == 0) has[i] = true; return has; }
+            var fail = new int[m];
+            for (int i = 1, k = 0; i < m; i++) { while (k > 0 && pat[i] != pat[k]) k = fail[k - 1]; if (pat[i] == pat[k]) k++; fail[i] = k; }
+            var state = new int[n];   // KMP state at the end of each folder's path
+            for (int i = 0; i < n; i++)
+            {
+                byte fl = flags[i];
+                if ((fl & FileIndex.FDir) == 0 || (fl & FileIndex.FDeleted) != 0) continue;
+                int p = par[i], q = 0; bool found = false, last = false, inherited = false;
+                if (p >= 0)
+                {
+                    q = state[p]; inherited = !ends && has[p];
+                    // the backslash between the parent's path and this name
+                    byte b = (byte)'\\';
+                    while (q > 0 && pat[q] != b) q = fail[q - 1];
+                    if (pat[q] == b) q++;
+                    if (q == m) { found = last = true; q = fail[q - 1]; }
+                }
+                int o = off[i], len = lens[i];
+                for (int k = 0; k < len; k++)
+                {
+                    byte b = fold[o + k];
+                    while (q > 0 && pat[q] != b) q = fail[q - 1];
+                    if (pat[q] == b) q++;
+                    if (q == m) { found = last = true; q = fail[q - 1]; } else last = false;
+                }
+                state[i] = q;
+                bool hit = ends ? last : (inherited || found);
+                // non-ASCII text: the folded bytes can collide - check the real path once where a match first appears
+                if (hit && !ascii && !inherited)
+                {
+                    var path = ix.FullPath(i).ToLowerInvariant();
+                    hit = ends ? path.EndsWith(t, StringComparison.Ordinal) : path.IndexOf(t, StringComparison.Ordinal) >= 0;
+                }
+                has[i] = hit;
+            }
+            return has;
+        }
+
+        // entries under the scope folder (the folder itself left out). Parents come first, so one pass from the folder's slot on.
+        [ThreadStatic] static bool[] scopeBuf;
+        static bool[] InScope(FileIndex ix, int scope)
+        {
+            int n = ix.Count;
+            var s = scopeBuf; if (s == null || s.Length < n) s = scopeBuf = new bool[n + n / 8 + 1024]; else Array.Clear(s, 0, n);
+            s[scope] = true; var par = ix.Parent; var fl = ix.Flags;
+            for (int i = scope + 1; i < n; i++) { int p = par[i]; if (p >= scope && s[p] && (fl[i] & FileIndex.FDeleted) == 0) s[i] = true; }
+            s[scope] = false;
+            return s;
         }
 
         struct Cand { public int Id, Score; }
@@ -112,49 +186,56 @@ namespace HallowFind
         {
             var sw = Stopwatch.StartNew(); var res = new FileHits();
             if (ix == null || q == null || q.IsEmpty) return res;
+            Regex rx = null;
+            if (q.Regex != null) { try { rx = new Regex(q.Regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexMatchTimeout); } catch { return res; } }
             ix.Lock.EnterReadLock();
             try
             {
                 var terms = q.Terms.Select(MakeTerm).ToArray();
                 var nots = q.NotTerms.Select(MakeTerm).ToArray();
                 var pathTerms = q.PathTerms.Select(MakeTerm).ToArray();
-                string[] dirs = (q.PathTerms.Count > 0 || q.InTerms.Count > 0) ? FolderPaths(ix) : null;
-                // per folder: does its path contain each path / in term
-                bool[][] dirHas = null;
-                var allTerms = q.PathTerms.Concat(q.InTerms).ToList();
                 byte[][] exts = q.Exts == null ? null : q.Exts.Select(e => { bool a; return FileIndex.FoldText(e, out a); }).ToArray();
+                // per folder: does its path contain each path / in term
+                var allTerms = q.PathTerms.Concat(q.InTerms).ToList();
+                var dirHas = new bool[allTerms.Count][];
                 // a path term can span "folder\name": the folder's path ends with the part before the last backslash and the name starts with the rest
-                bool[][] endsHead = new bool[q.PathTerms.Count][]; var tails = new Term[q.PathTerms.Count];
-                if (dirs != null)
+                var endsHead = new bool[q.PathTerms.Count][]; var tails = new Term[q.PathTerms.Count];
+                for (int k = 0; k < allTerms.Count; k++)
                 {
-                    dirHas = new bool[allTerms.Count][];
-                    for (int k = 0; k < allTerms.Count; k++)
-                    {
-                        var has = new bool[ix.Count]; var t = allTerms[k];
-                        int cut = k < q.PathTerms.Count ? t.LastIndexOf((char)92) : -1; var head = cut >= 0 ? t.Substring(0, cut) : null; bool[] ends = cut >= 0 ? new bool[ix.Count] : null;
-                        if (cut >= 0) { endsHead[k] = ends; tails[k] = MakeTerm(t.Substring(cut + 1)); }
-                        Parallel.For(0, (ix.Count + Block - 1) / Block, b => { int e = Math.Min(dirs.Length, (b + 1) * Block); for (int i = b * Block; i < e; i++) { var s = dirs[i]; if (s == null) continue; if (s.IndexOf(t, StringComparison.Ordinal) >= 0) has[i] = true; if (ends != null && s.EndsWith(head, StringComparison.Ordinal)) ends[i] = true; } });
-                        dirHas[k] = has;
-                    }
+                    var t = allTerms[k];
+                    dirHas[k] = Folders(ix, t, false);
+                    int cut = k < q.PathTerms.Count ? t.LastIndexOf('\\') : -1;
+                    if (cut >= 0) { endsHead[k] = Folders(ix, t.Substring(0, cut), true); tails[k] = MakeTerm(t.Substring(cut + 1)); }
                 }
                 int nPath = q.PathTerms.Count;
+                // --in <folder>
+                bool[] scope = null; int scopeId = -1;
+                if (q.Scope != null)
+                {
+                    scopeId = ix.Find(q.Scope);
+                    if (scopeId < 0 || !ix.IsDir(scopeId)) { res.ScopeMissing = true; return res; }
+                    scope = InScope(ix, scopeId);
+                }
                 bool refine = cache != null && cache.CanRefine(ix, q);
                 int[] cands = refine ? cache.Matches : null;
                 int total = refine ? cache.Count : ix.Count;
+                int startAt = !refine && scopeId > 0 ? scopeId : 0;   // nothing before the scope folder can be inside it
                 int blocks = Math.Max(1, (total + Block - 1) / Block);
                 // matches go straight into one reused buffer (each block owns its own stretch of it) - no per-search garbage
                 var dest = Buffer(cache, cands, total);
                 var counts = new int[blocks]; var heaps = new List<Cand>[blocks];
+                var regexClock = Stopwatch.StartNew(); int stop = 0;
                 Parallel.For(0, blocks, b =>
                 {
-                    var heap = new List<Cand>(max + 1); int n = 0;
-                    int start = b * Block, end = Math.Min(total, start + Block);
+                    var heap = new List<Cand>(max + 1); int n = 0, rxCount = 0;
+                    int start = Math.Max(b * Block, startAt), end = Math.Min(total, b * Block + Block);
                     var posBuf = new int[terms.Length];
                     for (int k = start; k < end; k++)
                     {
                         int i = refine ? cands[k] : k;
                         byte fl = ix.Flags[i];
                         if ((fl & FileIndex.FDeleted) != 0) continue;
+                        if (scope != null && (i >= scope.Length || !scope[i])) continue;
                         bool dir = (fl & FileIndex.FDir) != 0;
                         if (q.FoldersOnly && !dir) continue;
                         if (q.FilesOnly && dir) continue;
@@ -176,28 +257,43 @@ namespace HallowFind
                             if (t < nPath)
                             {
                                 // path term: the folder's path has it, or the name has it, or it spans "folder\name"
-                                if (dir ? has[i] : (par >= 0 && has[par])) continue;
+                                if (dir ? (i < has.Length && has[i]) : (par >= 0 && par < has.Length && has[par])) continue;
                                 if (Pos(ix, i, pathTerms[t]) >= 0) continue;
-                                if (!dir && par >= 0 && endsHead[t] != null && endsHead[t][par] && Pos(ix, i, tails[t]) == 0) continue;
+                                if (!dir && par >= 0 && endsHead[t] != null && par < endsHead[t].Length && endsHead[t][par] && Pos(ix, i, tails[t]) == 0) continue;
                                 ok = false;
                             }
-                            else if (par < 0 || !has[par]) ok = false;   // folder:<text> / in:<text>: inside a folder whose path has it
+                            else if (par < 0 || par >= has.Length || !has[par]) ok = false;   // folder:<text> / in:<text>: inside a folder whose path has it
                         }
                         if (!ok) continue;
+                        if (rx != null)
+                        {
+                            if (stop != 0) break;
+                            if ((++rxCount & 63) == 0 && regexClock.ElapsedMilliseconds > RegexBudgetMs) { stop = 1; break; }
+                            bool m;
+                            try { m = rx.IsMatch(ix.Name(i)); }
+                            catch (RegexMatchTimeoutException) { stop = 1; break; }
+                            if (!m) continue;
+                        }
                         dest[start + n++] = i;
                         int sc = Score(ix, i, terms, posBuf, nowMinutes);
                         Push(heap, new Cand { Id = i, Score = sc }, max);
                     }
                     counts[b] = n; heaps[b] = heap;
                 });
+                res.RegexStopped = stop != 0;
                 int count = 0;
-                for (int b = 0; b < blocks; b++) { if (counts[b] > 0 && b * Block != count) Array.Copy(dest, b * Block, dest, count, counts[b]); count += counts[b]; }
-                if (cache != null && terms.Length > 0)
+                for (int b = 0; b < blocks; b++)
+                {
+                    int from = Math.Max(b * Block, startAt);
+                    if (counts[b] > 0 && from != count) Array.Copy(dest, from, dest, count, counts[b]);
+                    count += counts[b];
+                }
+                if (cache != null && terms.Length > 0 && !res.RegexStopped)
                 {
                     if (cache.Matches != null && cache.Matches != dest) cache.Spare = cache.Matches;
                     cache.Index = ix; cache.Version = ix.Version; cache.FilterKey = q.FilterKey; cache.Terms = q.Terms.ToList(); cache.Matches = dest; cache.Count = count;
                 }
-                var best = heaps.SelectMany(h => h).OrderByDescending(c => c.Score).ThenBy(c => ix.NameLen[c.Id]).ThenBy(c => c.Id).Take(max).ToList();
+                var best = heaps.Where(h => h != null).SelectMany(h => h).OrderByDescending(c => c.Score).ThenBy(c => ix.NameLen[c.Id]).ThenBy(c => c.Id).Take(max).ToList();
                 res.Total = count; res.Refined = refine;
                 foreach (var c in best)
                     res.Top.Add(new FileHit { Id = c.Id, Score = c.Score, Name = ix.Name(c.Id), Folder = ix.FolderOf(c.Id), IsDir = ix.IsDir(c.Id), Size = ix.Size[c.Id], MTime = ix.MTime[c.Id] });
@@ -268,7 +364,7 @@ namespace HallowFind
         static int StemLen(FileIndex ix, int i)
         {
             int off = ix.NameOff[i], len = ix.NameLen[i];
-            for (int p = off + len - 1; p > off; p--) if (ix.Pool[p] == '.') return p - off;
+            for (int p = off + len - 1; p > off; p--) if (ix.Fold[p] == (byte)'.') return p - off;
             return len;
         }
     }

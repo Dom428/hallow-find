@@ -3,6 +3,8 @@
 //   ext:pdf;docx   *.pdf          folder: (folders only)   file: (files only)   folder:<text> / in:<text> (inside a folder whose path has it)
 //   path:<text>    size:>100mb  size:<1kb  size:1mb..1gb  size:empty|tiny|small|medium|large|huge|gigantic
 //   modified:today|yesterday|week|month|year   modified:>2025-01-01  modified:2025  modified:2025-03   (dm: and date: work too)
+//   regex:<pattern>  (case-insensitive .NET regex on the name; quote it when it has spaces)
+// Scope (set by "--in <folder>" / the pipe's open-in, never typed): only what's under that one folder.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -21,9 +23,11 @@ namespace HallowFind
         public long MinSize = -1, MaxSize = -1;                         // bytes, inclusive; -1 = no limit
         public int MinTime = -1, MaxTime = -1;                          // minutes since 1970 UTC, inclusive
         public bool FoldersOnly, FilesOnly;
+        public string Regex;                                            // regex: (as typed; matched case-insensitively against the name)
+        public string Scope;                                            // --in <folder>: the full path of the one folder to search in
         public readonly List<string> Problems = new List<string>();     // filters that didn't make sense (shown under the box)
 
-        public bool HasFilters { get { return Exts != null || MinSize >= 0 || MaxSize >= 0 || MinTime >= 0 || MaxTime >= 0 || FoldersOnly || FilesOnly || PathTerms.Count > 0 || InTerms.Count > 0; } }
+        public bool HasFilters { get { return Exts != null || MinSize >= 0 || MaxSize >= 0 || MinTime >= 0 || MaxTime >= 0 || FoldersOnly || FilesOnly || PathTerms.Count > 0 || InTerms.Count > 0 || Regex != null || Scope != null; } }
         public bool IsEmpty { get { return Terms.Count == 0 && !HasFilters; } }
         // everything except the name words: two queries with the same key can reuse each other's matches
         public string FilterKey
@@ -31,7 +35,7 @@ namespace HallowFind
             get
             {
                 return string.Join("|", new[] { string.Join(";", NotTerms), string.Join(";", PathTerms), string.Join(";", InTerms), Exts == null ? "" : string.Join(";", Exts.OrderBy(x => x, StringComparer.Ordinal)),
-                    MinSize.ToString(CultureInfo.InvariantCulture), MaxSize.ToString(CultureInfo.InvariantCulture), MinTime.ToString(CultureInfo.InvariantCulture), MaxTime.ToString(CultureInfo.InvariantCulture), FoldersOnly ? "D" : "", FilesOnly ? "F" : "" });
+                    MinSize.ToString(CultureInfo.InvariantCulture), MaxSize.ToString(CultureInfo.InvariantCulture), MinTime.ToString(CultureInfo.InvariantCulture), MaxTime.ToString(CultureInfo.InvariantCulture), FoldersOnly ? "D" : "", FilesOnly ? "F" : "", Regex ?? "", Scope ?? "" });
             }
         }
 
@@ -66,6 +70,12 @@ namespace HallowFind
                     case "in": if (!string.IsNullOrEmpty(val)) q.InTerms.Add(Clean(val)); continue;
                     case "file": case "files": q.FilesOnly = true; if (!string.IsNullOrEmpty(val)) q.Terms.Add(val.ToLowerInvariant()); continue;
                     case "path": if (!string.IsNullOrEmpty(val)) q.PathTerms.Add(Clean(val)); continue;
+                    case "regex":
+                        {
+                            string why = RegexProblem(val);
+                            if (why == null) q.Regex = val; else q.Problems.Add("regex:" + val + " - " + why);
+                        }
+                        continue;
                     case "size": if (!ParseSize(val, q)) q.Problems.Add("size:" + val + " - try size:>100mb, size:<1kb or size:10mb..1gb"); continue;
                     case "modified": case "dm": case "date": if (!ParseDate(val, nowLocal, q)) q.Problems.Add(key + ":" + val + " - try today, week, month, year or >2025-01-01"); continue;
                 }
@@ -76,6 +86,13 @@ namespace HallowFind
                 if (w.Length > 0) q.Terms.Add(w);
             }
             return q;
+        }
+        // null = a pattern .NET accepts; else why not
+        public static string RegexProblem(string pattern)
+        {
+            if (string.IsNullOrEmpty(pattern)) return "type a pattern after regex:";
+            try { new System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250)); return null; }
+            catch (ArgumentException e) { var m = e.Message; int k = m.LastIndexOf(" - "); return "not a valid pattern" + (k > 0 ? " (" + m.Substring(k + 3).Trim() + ")" : ""); }
         }
         static string Clean(string s) { return s.Replace('/', '\\').ToLowerInvariant(); }
         static void AddExts(FileQuery q, string val)

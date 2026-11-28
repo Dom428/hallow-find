@@ -22,14 +22,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Find")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("Instant search: files on every drive, apps, sums, the web, settings")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace HallowFind
 {
     public static class Program
     {
-        public const string Version = "1.0";
+        public const string Version = "1.1";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -54,15 +54,33 @@ namespace HallowFind
             bool created;
             var mutex = new Mutex(true, @"Local\HallowFind" + leaf, out created);
             var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\HallowFindShow" + leaf);
-            if (!created) { showEvent.Set(); return 0; }
+            string inFolder, inText; bool scoped = ParseIn(args, out inFolder, out inText);
+            if (!created)
+            {
+                // already running: hand the folder over the pipe (the reply is only ok / error)
+                if (scoped && Family.Send("Find", "open-in " + inFolder + (string.IsNullOrEmpty(inText) ? "" : "\t" + inText), 5000) != null) return 0;
+                showEvent.Set(); return 0;
+            }
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; LoadTheme(app);
             app.DispatcherUnhandledException += (s, e) => { Crash.Write(e.Exception, "window"); e.Handled = true; Environment.Exit(1); };
             var c = new Controller(false);
-            c.Start(args.Contains("--tray") || Paths.TestMode);
+            c.Start(args.Contains("--tray") || Paths.TestMode || scoped);
+            if (scoped) app.Dispatcher.BeginInvoke(new Action(() => c.OpenIn(inFolder, inText)), DispatcherPriority.ApplicationIdle);
             new Thread(() => { while (showEvent.WaitOne()) app.Dispatcher.BeginInvoke(new Action(() => c.ShowSearch())); }) { IsBackground = true }.Start();
             app.Run();
             GC.KeepAlive(mutex);
             return 0;
+        }
+        // HallowFind.exe --in "<folder>" [text ...]: the folder, and anything after it (other than --switches) as the search text
+        public static bool ParseIn(string[] args, out string folder, out string text)
+        {
+            folder = text = null;
+            int i = Array.FindIndex(args, a => string.Equals(a, "--in", StringComparison.OrdinalIgnoreCase));
+            if (i < 0 || i + 1 >= args.Length || args[i + 1].StartsWith("--")) return false;
+            folder = args[i + 1].Trim().Trim('"');
+            var rest = args.Skip(i + 2).Where(a => !a.StartsWith("--")).ToList();
+            text = rest.Count == 0 ? null : string.Join(" ", rest);
+            return folder.Length > 0;
         }
         public static void LoadTheme(Application app)
         {
@@ -119,7 +137,9 @@ namespace HallowFind
             Games = new GameWatcher(procs ?? (fake ? (IProcessSource)new FakeProcesses() : new RealProcesses()));
             if (!fake) Games.FindRoots();
             Searcher.S = S; Searcher.Apps = Apps; Searcher.Hallow = Hallow; Searcher.Index = () => Index.Live; Searcher.Now = () => Now();
-            Index.RootsProvider = Roots; Index.ExcludesProvider = BuildExcludes; Index.SkipHidden = () => S.SkipHidden;
+            Drives = snap ? FakeDrives.Sample() : Paths.TestMode ? new FakeDrives() : (IDriveSource)new RealDrives();
+            try { driveList = Drives.List(); } catch { }
+            Index.RootsProvider = Roots; Index.ExcludesProvider = BuildExcludes; Index.SkipHidden = () => S.SkipHidden; Index.RootKind = RootKind;
             Index.IndexFile = snap ? null : Paths.IndexFile; Index.IgnoreDir = Paths.IndexDir; Index.IgnoreDir2 = Paths.Dir;
         }
 
@@ -139,53 +159,118 @@ namespace HallowFind
         }
 
         // ================================================================ what gets indexed
+        // fixed drives (unless switched off) + removable drives you switched on, while plugged in + network shares you added, while
+        // they answer. Test mode: only folders inside the test folder (the fake drive list's "drives" are test folders too).
+        public readonly IDriveSource Drives;
+        volatile List<DriveDesc> driveList = new List<DriveDesc>();
+        readonly HashSet<string> netUp = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public List<string> Roots()
         {
+            var r = new List<string>();
+            if (SnapMode) { r.Add("C:"); return r; }
             if (Paths.TestMode)
             {
-                var l = S.TestRoots.Where(Paths.UnderTestDir).Select(p => Path.GetFullPath(p).TrimEnd('\\')).ToList();
-                if (l.Count == 0) { try { Directory.CreateDirectory(Paths.TestRoot); } catch { } l.Add(Paths.TestRoot); }
-                return l;
+                r.AddRange(S.TestRoots.Where(Paths.UnderTestDir).Select(p => Path.GetFullPath(p).TrimEnd('\\')));
+                if (r.Count == 0) { try { Directory.CreateDirectory(Paths.TestRoot); } catch { } r.Add(Paths.TestRoot); }
             }
-            if (SnapMode) return new List<string> { "C:" };
-            var r = new List<string>();
-            try
+            foreach (var d in driveList)
             {
-                foreach (var d in DriveInfo.GetDrives())
-                {
-                    try
-                    {
-                        if (d.DriveType != DriveType.Fixed || !d.IsReady) continue;
-                        var root = d.Name.TrimEnd('\\');
-                        if (root.Length != 2 || S.SkipDrives.Contains(root, StringComparer.OrdinalIgnoreCase)) continue;
-                        r.Add(root);
-                    }
-                    catch { }
-                }
+                if (!d.Ready || (Paths.TestMode && !Paths.UnderTestDir(d.Root))) continue;
+                if (d.Kind == "fixed" && !Paths.TestMode && !S.SkipDrives.Contains(d.Root, StringComparer.OrdinalIgnoreCase)) r.Add(d.Root);
+                else if (d.Kind == "removable" && S.Removable.Any(k => string.Equals(k.Id, d.Id, StringComparison.OrdinalIgnoreCase))) r.Add(d.Root);
             }
-            catch { }
+            lock (netUp)
+                foreach (var n in S.NetworkShares)
+                    if (netUp.Contains(n) && (!Paths.TestMode || Paths.UnderTestDir(n)) && !r.Contains(n, StringComparer.OrdinalIgnoreCase)) r.Add(n);
             return r;
+        }
+        public string RootKind(string root)
+        {
+            if (root.StartsWith(@"\\") || S.NetworkShares.Contains(root, StringComparer.OrdinalIgnoreCase)) return "network";
+            var d = driveList.FirstOrDefault(x => string.Equals(x.Root, root, StringComparison.OrdinalIgnoreCase));
+            return d != null && d.Kind == "removable" ? "removable" : "fixed";
         }
         public List<KeyValuePair<string, string>> DriveChoices()
         {
             var l = new List<KeyValuePair<string, string>>();
-            if (Paths.TestMode) { foreach (var r in Roots()) l.Add(new KeyValuePair<string, string>(r, "Test folder")); return l; }
-            if (SnapMode) { l.Add(new KeyValuePair<string, string>("C:", "C:   Windows   (NTFS, 931 GB)")); l.Add(new KeyValuePair<string, string>("D:", "D:   Games   (NTFS, 1.8 TB)")); return l; }
-            try
-            {
-                foreach (var d in DriveInfo.GetDrives())
-                {
-                    try
-                    {
-                        if (d.DriveType != DriveType.Fixed || !d.IsReady) continue;
-                        var root = d.Name.TrimEnd('\\'); var label = string.IsNullOrWhiteSpace(d.VolumeLabel) ? "Local disk" : d.VolumeLabel;
-                        l.Add(new KeyValuePair<string, string>(root, root + "   " + label + "   (" + d.DriveFormat + ", " + Searcher.Size(d.TotalSize) + ")"));
-                    }
-                    catch { }
-                }
-            }
-            catch { }
+            if (Paths.TestMode) { foreach (var r in Roots().Where(x => RootKind(x) == "fixed")) l.Add(new KeyValuePair<string, string>(r, "Test folder")); return l; }
+            foreach (var d in driveList) if (d.Kind == "fixed" && d.Ready) l.Add(new KeyValuePair<string, string>(d.Root, d.Describe()));
             return l;
+        }
+        // removable drives for Settings: the ones plugged in now, then the ones you switched on that aren't (id, text, on, present)
+        public List<Tuple<string, string, bool, bool>> RemovableChoices()
+        {
+            var l = new List<Tuple<string, string, bool, bool>>();
+            foreach (var d in driveList.Where(x => x.Kind == "removable" && x.Ready))
+                l.Add(Tuple.Create(d.Id, d.Describe(), S.Removable.Any(k => string.Equals(k.Id, d.Id, StringComparison.OrdinalIgnoreCase)), true));
+            foreach (var k in S.Removable)
+                if (!l.Any(t => string.Equals(t.Item1, k.Id, StringComparison.OrdinalIgnoreCase))) l.Add(Tuple.Create(k.Id, (string.IsNullOrWhiteSpace(k.Label) ? "USB drive" : k.Label) + "   (not plugged in)", true, false));
+            return l;
+        }
+        public void SetRemovable(string id, bool on)
+        {
+            S.Removable.RemoveAll(k => string.Equals(k.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (on)
+            {
+                var d = driveList.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
+                S.Removable.Add(new KnownDrive { Id = id, Label = d == null ? null : (string.IsNullOrWhiteSpace(d.Label) ? "USB drive" : d.Label) });
+            }
+            S.Save(); Index.SyncRoots(); WriteStatus(false);
+        }
+        // a network share: \\server\share or a mapped network letter (Z:). Test mode: a folder inside the test folder stands in.
+        public string AddNetworkShare(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "Type a network folder such as \\\\server\\share.";
+            path = path.Trim().TrimEnd('\\');
+            if (Paths.TestMode) { if (!Paths.UnderTestDir(path)) return "Test mode: only folders inside the test folder."; }
+            else
+            {
+                bool unc = path.StartsWith(@"\\") && path.Substring(2).Contains('\\');
+                bool mapped = path.Length == 2 && path[1] == ':' && driveList.Any(d => d.Kind == "network" && string.Equals(d.Root, path, StringComparison.OrdinalIgnoreCase));
+                if (!unc && !mapped) return "That isn't a network folder - use \\\\server\\share or a mapped network drive letter.";
+            }
+            if (!S.NetworkShares.Contains(path, StringComparer.OrdinalIgnoreCase)) { S.NetworkShares.Add(path); S.Save(); }
+            CheckDrives(true);
+            return null;
+        }
+        public void RemoveNetworkShare(string path)
+        {
+            S.NetworkShares.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase)); S.Save();
+            lock (netUp) netUp.Remove(path);
+            Index.SyncRoots(); WriteStatus(false);
+        }
+        // looks at the drives again and indexes / drops what changed. checkNet: also ask each network share whether it answers
+        // (slow when a server is down - background threads only, except in tests)
+        public void CheckDrives(bool checkNet)
+        {
+            try { driveList = Drives.List(); } catch { }
+            if (checkNet)
+                foreach (var n in S.NetworkShares.ToList())
+                {
+                    bool up = Drives.Reachable(n);
+                    lock (netUp) { if (up) netUp.Add(n); else netUp.Remove(n); }
+                }
+            Index.SyncRoots();
+        }
+        public void RefreshNetworkNow() { foreach (var r in Index.CurrentRoots) if (RootKind(r) == "network") Index.RefreshRoot(r); }
+        System.Threading.Timer drivePoll; int polling; DateTime lastNetCheck = DateTime.MinValue, lastNetRefresh = DateTime.UtcNow;
+        void StartDrivePoll()
+        {
+            drivePoll = new System.Threading.Timer(_ =>
+            {
+                if (exiting || Interlocked.Exchange(ref polling, 1) == 1) return;
+                try
+                {
+                    bool net = (DateTime.UtcNow - lastNetCheck).TotalSeconds > 60 && S.NetworkShares.Count > 0;
+                    if (net) lastNetCheck = DateTime.UtcNow;
+                    var before = string.Join("|", Index.CurrentRoots.OrderBy(x => x));
+                    CheckDrives(net);
+                    if ((DateTime.UtcNow - lastNetRefresh).TotalMinutes >= S.NetworkRefreshMinutes) { lastNetRefresh = DateTime.UtcNow; RefreshNetworkNow(); }
+                    if (before != string.Join("|", Index.CurrentRoots.OrderBy(x => x))) ui.BeginInvoke(new Action(() => { ViewsSoon(); WriteStatus(false); if (main != null && main.IsVisible) main.Refresh(); }));
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref polling, 0); }
+            }, null, 4000, 4000);
         }
         public string ProfilesRootText { get { return SnapMode || Paths.TestMode ? @"C:\Users" : ProfilesRoot(); } }
         static string Me() { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); }
@@ -214,7 +299,7 @@ namespace HallowFind
         {
             S.SkipDrives.RemoveAll(d => string.Equals(d, root, StringComparison.OrdinalIgnoreCase));
             if (!on) S.SkipDrives.Add(root);
-            S.Save(); Rebuild();
+            S.Save(); Index.SyncRoots(); WriteStatus(false);   // just that drive is walked or dropped
         }
         public bool Rebuild() { var ok = Index.Rebuild(); WriteStatus(false); return ok; }
 
@@ -225,7 +310,7 @@ namespace HallowFind
             Index.Changed += () => ui.BeginInvoke(new Action(() => { ViewsSoon(); WriteStatus(false); }));
             Index.Start(S.RefreshAtStart, true);
             if (!fake) Apps.LoadAsync(() => ui.BeginInvoke(new Action(() => WriteStatus(false))));
-            if (!Paths.TestMode) SetupTray();
+            if (!Paths.TestMode) { SetupTray(); StartDrivePoll(); }
             hotkeys = new HotkeyHost(); hotkeys.Pressed += () => ui.BeginInvoke(new Action(ShowSearch)); ApplyHotkey();
             Family.Serve("Find", Command);
             var games = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) }; games.Tick += (s, e) => CheckGame(); games.Start();
@@ -260,7 +345,7 @@ namespace HallowFind
         {
             var ix = Index.Live; var st = Index.State;
             if (st == "starting" || st == "loading") return new[] { "spinner", "Loading the index..." };
-            string root = Index.WalkingRoot; string where = root == null ? "your drives" : (root.Length == 2 ? root : "the test folder");
+            string root = Index.WalkingRoot; string where = root == null ? "your drives" : root.Length == 2 ? root : root.StartsWith(@"\\") || RootKind(root) == "network" ? "a network folder" : "the test folder";
             if (Index.Walking && Index.GamePaused) return new[] { "pause", brief ? "Indexing paused (game) - " + N(Index.Scanned) + " so far" : "Indexing paused while a game runs - " + N(Index.Scanned) + " found so far" };
             if (st == "building") return new[] { "spinner", brief ? "Indexing " + where + " - " + N(Index.Scanned) + " so far" : "Indexing " + where + " - " + N(Index.Scanned) + " found so far (search works meanwhile)" };
             if (st == "refreshing")
@@ -301,8 +386,15 @@ namespace HallowFind
             p.Search = Searcher.Run;
             p.Pick = (r, folder) => Searcher.Run(r, folder, Launcher);
             p.CopyPath = r => r.Path == null ? "Nothing to copy." : Launcher.CopyText(r.Path);
+            p.Act = Act;
+            p.FilesInstalled = () => SnapMode || FileOps.FilesInstalled();
+            p.FolderItems = FolderItems;
             p.Status = () => StatusLine(true);
             p.Failed = msg => Flash("triangle-exclamation", msg, 4);
+            p.Done = msg => Flash("check", msg, 2);
+            if (SnapMode) p.Previews.Source = Snaps.FakePreview;
+            p.SetPreviewQuietly(S.Preview);
+            p.PreviewChanged = on => { S.Preview = on; S.Save(); };
             if (!fake) p.IconFor = IconFor;
             p.Opened = () =>
             {
@@ -310,6 +402,61 @@ namespace HallowFind
                 if (!fake && (DateTime.UtcNow - Apps.Loaded).TotalMinutes > 10) Apps.LoadAsync(null);
             };
             return p;
+        }
+        // the preview setting changed in Settings
+        public void ApplyPreview() { if (popup != null) { popup.SetPreviewQuietly(S.Preview); popup.Rebuild(); } }
+        // what a file or folder result's actions do (the search bar already asked before "recycle")
+        public string Act(Result r, string action)
+        {
+            if (r == null || r.Path == null || r.Group != Groups.Files) return "Nothing to do with that.";
+            switch (action)
+            {
+                case "copyfile": return Launcher.CopyFile(r.Path);
+                case "copypath": return Launcher.CopyText(r.Path);
+                case "properties": return Launcher.Properties(r.Path);
+                case "openwith": return r.IsDir ? "Open with works on files." : Launcher.OpenWith(r.Path);
+                case "recycle":
+                    {
+                        var err = Launcher.Recycle(r.Path);
+                        if (err == null) Index.Touch(r.Path);   // out of the index now, not when the watcher gets to it
+                        return err;
+                    }
+                case "files":
+                    {
+                        if (!SnapMode && !FileOps.FilesInstalled()) return "Hallow Files isn't installed.";
+                        var folder = r.IsDir ? r.Path : Path.GetDirectoryName(r.Path);
+                        if (folder.Length > 3) folder = folder.TrimEnd('\\'); else if (folder.Length == 2) folder += "\\";
+                        return Launcher.Run(FileOps.FilesExe(), folder.Contains(' ') ? "\"" + folder + "\"" : folder);   // (a quoted "C:\" would swallow its quote)
+                    }
+            }
+            return "Unknown action.";
+        }
+        // the preview pane: how many entries the index has right inside a folder
+        public int FolderItems(string path)
+        {
+            var ix = Index.Live; if (ix == null) return -1;
+            ix.Lock.EnterReadLock();
+            try { int id = ix.Find(path), n = 0; if (id < 0) return -1; for (int c = ix.FirstChild[id]; c >= 0; c = ix.NextSibling[c]) if (ix.IsLive(c)) n++; return n; }
+            finally { ix.Lock.ExitReadLock(); }
+        }
+        // "--in <folder>" / the pipe's "open-in <folder>": the search bar, scoped to that folder. null = ok, else why not (never
+        // repeats the path back).
+        public string LastScope, LastScopeText;
+        public string OpenIn(string folder, string text)
+        {
+            if (string.IsNullOrWhiteSpace(folder)) return "no folder";
+            string full;
+            try { full = Path.GetFullPath(folder.Trim().Trim('"')); } catch { return "not a folder"; }
+            if (!Path.IsPathRooted(folder.Trim().Trim('"')) || !Directory.Exists(full)) return "not a folder";
+            if (Paths.TestMode && !Paths.UnderTestDir(full) && !string.Equals(full.TrimEnd('\\'), Paths.TestRoot, StringComparison.OrdinalIgnoreCase)) return "test mode: only folders inside the test folder";
+            full = full.TrimEnd('\\');
+            LastScope = full; LastScopeText = text ?? "";
+            if (ShowsWindows && !exiting)
+            {
+                if (popup == null) popup = MakePopup();
+                popup.ShowScoped(full, text);
+            }
+            return null;
         }
         static ImageSource IconFor(Result r)
         {
@@ -428,6 +575,17 @@ namespace HallowFind
             var cmd = parts[0].ToLowerInvariant(); var arg = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
             if (cmd == "ping") return Ok(new Dictionary<string, object> { { "app", "Find" }, { "version", Program.Version }, { "look", Look.IsLight ? "light" : "dark" } });
             if (cmd == "status") { string json = null; return OnUi(() => json = StatusJson()) && json != null ? "ok " + json : "error busy"; }
+            if (cmd == "open-in")
+            {
+                // "open-in <folder>": the search bar scoped to that folder (Hallow Files' "Open in Hallow Find"). The command line's
+                // --in may add its text after a tab. The reply is only ok / an error - never a path or a result.
+                var rest = line.Trim().Substring(7).Trim(' ');
+                int tab = rest.IndexOf('\t');
+                var folder = (tab >= 0 ? rest.Substring(0, tab) : rest).Trim(); var text = tab >= 0 ? rest.Substring(tab + 1) : null;
+                string err = null;
+                if (!OnUi(() => err = OpenIn(folder, text))) return "error busy";
+                return err == null ? "ok" : "error " + err;
+            }
             if (cmd == "open")
             {
                 if (arg == "" || arg == "search") return OnUi(() => { if (popup == null || !popup.Showing) ShowSearch(); }) ? "ok" : "error busy";
@@ -465,7 +623,7 @@ namespace HallowFind
             return Family.Json(new Dictionary<string, object> {
                 { "app", "Find" }, { "version", Program.Version }, { "updated", Family.Time(DateTime.Now) }, { "running", !exiting },
                 { "indexState", Index.Walking && Index.GamePaused ? "paused" : Index.State }, { "entries", ix == null ? 0 : ix.LiveCount }, { "files", ix == null ? 0 : ix.Files }, { "folders", ix == null ? 0 : ix.Dirs },
-                { "drives", Roots().Count }, { "progress", Index.Progress }, { "scanned", Index.Walking ? Index.Scanned : 0 }, { "pausedForGame", Index.GamePaused },
+                { "drives", Roots().Count }, { "removableDrives", Roots().Count(r => RootKind(r) == "removable") }, { "networkShares", S.NetworkShares.Count }, { "networkUnwatched", Index.UnwatchedCount }, { "progress", Index.Progress }, { "scanned", Index.Walking ? Index.Scanned : 0 }, { "pausedForGame", Index.GamePaused },
                 { "lastRebuild", Index.LastRebuild.HasValue && Index.LastRebuild.Value.Year > 2000 ? Family.Time(Index.LastRebuild.Value.ToLocalTime()) : null }, { "lastRebuildSeconds", Math.Round(Index.LastRebuildSeconds, 1) },
                 { "watchers", Index.WatcherCount }, { "changesHandled", Interlocked.Read(ref Index.EventsHandled) }, { "excludedFolders", S.Excludes.Count },
                 { "apps", Apps.Items.Count }, { "hotkey", HotkeyActive }, { "hotkeyFallback", HotkeyFallback }, { "webEngine", S.Engine },
@@ -515,6 +673,7 @@ namespace HallowFind
         public void Quit()
         {
             if (exiting) return; exiting = true;
+            if (drivePoll != null) drivePoll.Dispose();
             try { WriteStatusNow(); } catch { }
             Family.Stopping = true;
             if (hotkeys != null) hotkeys.Dispose();
@@ -525,6 +684,6 @@ namespace HallowFind
             Application.Current.Shutdown();
         }
         // tests: stop the background bits without touching the WPF application
-        public void StopForTests() { exiting = true; Family.Stopping = true; if (hotkeys != null) hotkeys.Dispose(); Index.Dispose(); }
+        public void StopForTests() { exiting = true; if (drivePoll != null) drivePoll.Dispose(); Family.Stopping = true; if (hotkeys != null) hotkeys.Dispose(); Index.Dispose(); }
     }
 }

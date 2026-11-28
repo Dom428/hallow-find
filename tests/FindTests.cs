@@ -48,10 +48,18 @@ namespace HallowFind.Tests
                 AppsAndHallow();
                 Launching();
                 HotkeyRules();
+                Measure();
                 Timing();
+                WideNames();
+                FolderMatchIsExact();
+                Scoping();
+                RegexAndFuzzy();
+                PreviewReader();
                 app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; Program.LoadTheme(app);
                 Ui();
+                ResultActions();
                 PipeAndStatus();
+                RemovableAndNetwork();
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -467,6 +475,302 @@ namespace HallowFind.Tests
             finally { HotkeyHost.TryRegisterForTests = null; }
         }
 
+        // ---------------- memory per entry and the first path: / in: query on the synthetic 1.5 M index (numbers only)
+        public static double MeasuredBytesPerEntry, MeasuredArrayBytesPerEntry, MeasuredFirstPathMs, MeasuredFirstInMs, MeasuredAvgName;
+        static void Measure()
+        {
+            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            long before = GC.GetTotalMemory(true);
+            var ix = Synthetic.Build(1500000, 42, DateTime.UtcNow);
+            ix.Lock.EnterWriteLock(); try { ix.Trim(); } finally { ix.Lock.ExitWriteLock(); }
+            long after = GC.GetTotalMemory(true);
+            long chars = 0; for (int i = 0; i < ix.Count; i++) chars += ix.NameLen[i];
+            MeasuredAvgName = (double)chars / ix.LiveCount;
+            MeasuredBytesPerEntry = (double)(after - before) / ix.LiveCount;
+            MeasuredArrayBytesPerEntry = (double)ix.MemoryBytes / ix.LiveCount;
+            int nm = Native.Minutes(DateTime.UtcNow); var now = DateTime.Now;
+            var r1 = FileSearch.Run(ix, FileQuery.Parse("path:users\\ report", now), 8, nm, null);
+            MeasuredFirstPathMs = r1.Ms;
+            // a folder change invalidates any folder-path cache: the next in: query is "first" again
+            ix.Lock.EnterWriteLock(); try { var t = ix.Add(ix.Roots[0], "zz-measure", Native.AttrDirectory, 0, nm); ix.Remove(t); } finally { ix.Lock.ExitWriteLock(); }
+            var r2 = FileSearch.Run(ix, FileQuery.Parse("in:projects readme", now), 8, nm, null);
+            MeasuredFirstInMs = r2.Ms;
+            Console.WriteLine("     memory: " + MeasuredBytesPerEntry.ToString("0.0", Inv) + " B/entry measured on the heap (" + ((after - before) / 1048576) + " MB), " + MeasuredArrayBytesPerEntry.ToString("0.0", Inv) + " B/entry by array size; average name " + MeasuredAvgName.ToString("0.0", Inv) + " characters");
+            Console.WriteLine("     first path: query " + MeasuredFirstPathMs.ToString("0.0", Inv) + " ms (" + r1.Total + " matches), first in: query after a folder change " + MeasuredFirstInMs.ToString("0.0", Inv) + " ms (" + r2.Total + " matches)");
+            Ok(r1.Total == 1792 && r2.Total == 407, "measurements ran on the synthetic 1.5 M index (the same match counts as 1.0: 1792 and 407)");
+            Ok(MeasuredBytesPerEntry < 70, "memory per entry under 70 bytes (" + MeasuredBytesPerEntry.ToString("0.0", Inv) + "; 1.0 used 79.8)");
+            Ok(MeasuredFirstPathMs < 60 && MeasuredFirstInMs < 60, "the first path: / in: query no longer waits for a folder-path cache (" + MeasuredFirstPathMs.ToString("0", Inv) + " / " + MeasuredFirstInMs.ToString("0", Inv) + " ms; 1.0 took ~100 ms)");
+            ix = null; GC.Collect();
+        }
+
+        // ---------------- 1.1: names outside Latin-1 ("wide") keep their exact text; Latin-1 names come back from fold + case bits
+        static void WideNames()
+        {
+            var ix = new FileIndex(); var names = new[] { "日本語ファイル.txt", "Ωmega.TXT", "emoji 😀.png", "Straße.doc", "ÀÉÎõü.txt", "MiXeD CaSe Ÿ.md", "µ-Units.csv", "plain.txt" };
+            int now = Native.Minutes(DateTime.UtcNow);
+            ix.Lock.EnterWriteLock();
+            try { int r = ix.AddRoot("Z:"); foreach (var n in names) ix.Add(r, n, 0, 10, now); } finally { ix.Lock.ExitWriteLock(); }
+            var got = Enumerable.Range(1, names.Length).Select(ix.Name).ToList();
+            Ok(got.SequenceEqual(names), "every name comes back exactly (CJK, Greek, emoji, ß, accents, Ÿ, µ, plain)");
+            Ok((ix.Flags[1] & FileIndex.FWide) != 0 && (ix.Flags[5] & FileIndex.FWide) == 0 && (ix.Flags[8] & FileIndex.FWide) == 0, "only names with characters beyond Latin-1 keep a second copy");
+            Func<FileIndex, string, List<string>> run = (x, t) => FileSearch.Run(x, FileQuery.Parse(t, DateTime.Now), 20, now, null).Top.Select(h => h.Name).ToList();
+            Ok(run(ix, "ωmega").SequenceEqual(new[] { "Ωmega.TXT" }) && run(ix, "日本").Count == 1 && run(ix, "straße").Count == 1 && run(ix, "àéî").Count == 1 && run(ix, "😀").Count == 1 && run(ix, "mixed case").Count == 1, "searching wide and accented names, any case");
+            Ok(run(ix, "aei").Count == 0, "accents are exact characters (aei doesn't find ÀÉÎ)");
+            var bin = Path.Combine(Dir, "wide.bin");
+            ix.Save(bin); var back = FileIndex.Load(bin); File.Delete(bin);
+            Ok(back != null && Enumerable.Range(1, names.Length).Select(back.Name).SequenceEqual(names), "index.bin round trip keeps every name exactly (the file format is unchanged: UTF-16 names)");
+            ix.Lock.EnterWriteLock(); try { ix.Rename(8, "Ζ-renamed.txt"); ix.Rename(2, "omega.txt"); ix.Remove(3); ix.Compact(); } finally { ix.Lock.ExitWriteLock(); }
+            Ok(ix.Find("Z:\\Ζ-renamed.txt") >= 0 && ix.Find("Z:\\OMEGA.TXT") >= 0 && ix.Find("Z:\\Straße.doc") >= 0 && ix.Find("Z:\\STRASSE.doc") < 0, "rename to and from wide names, Compact, and path lookup (any case) still work");
+        }
+
+        // ---------------- 1.1: the one-pass folder matcher (path: / in:) gives exactly what full-path strings would
+        static void FolderMatchIsExact()
+        {
+            var ix = Synthetic.Build(40000, 9, DateTime.UtcNow); int nm = Native.Minutes(DateTime.UtcNow); var now = DateTime.Now;
+            var parents = new string[ix.Count];
+            for (int i = 0; i < ix.Count; i++) if (ix.IsDir(i)) parents[i] = ((ix.Flags[i] & FileIndex.FRoot) != 0 ? ix.Name(i) : ix.FullPath(i)).ToLowerInvariant();
+            bool all = true; var bad = new List<string>();
+            foreach (var t in new[] { "projects", "users\\", "\\re", "c:\\games", "a\\b", "er\\s", "summer", "data\\report" })
+            {
+                var q = FileQuery.Parse("in:" + t, now);
+                var got = FileSearch.Run(ix, q, 100000, nm, null).Total;
+                int want = 0; for (int i = 0; i < ix.Count; i++) { int p = ix.Parent[i]; if (p >= 0 && parents[p].Contains(t)) want++; }
+                if (got != want) { all = false; bad.Add(t + " " + got + "/" + want); }
+            }
+            foreach (var t in new[] { "games\\level", "users\\a", "projects\\re" })
+            {
+                var q = FileQuery.Parse("path:" + t, now);
+                var got = FileSearch.Run(ix, q, 100000, nm, null).Total;
+                int cut = t.LastIndexOf('\\'); string head = t.Substring(0, cut), tail = t.Substring(cut + 1); int want = 0;
+                for (int i = 0; i < ix.Count; i++)
+                {
+                    if ((ix.Flags[i] & FileIndex.FRoot) != 0) continue;
+                    int p = ix.Parent[i]; var name = ix.Name(i).ToLowerInvariant(); bool dir = ix.IsDir(i);
+                    if ((dir ? parents[i].Contains(t) : parents[p].Contains(t)) || name.Contains(t) || (!dir && parents[p].EndsWith(head) && name.StartsWith(tail))) want++;
+                }
+                if (got != want) { all = false; bad.Add(t + " " + got + "/" + want); }
+            }
+            Ok(all, "in: / path: counts match a full-path check on 40,000 entries" + (bad.Count > 0 ? " (" + string.Join(", ", bad) + ")" : ""));
+        }
+
+        // ---------------- 1.1: --in <folder> (scoped search), --in on the command line
+        static void Scoping()
+        {
+            var s = Service(false); s.Start(false, false); s.WaitIdle(20000);
+            var st = new FindSettings(); st.Fix();
+            var srch = new Searcher { S = st, Apps = Controller.SampleApps(), Index = () => s.Live, Now = () => DateTime.Now, Hallow = new HallowCommands(FakeFamilyLink.Sample()) };
+            var docs = Path.Combine(Root, "Docs");
+            var all = srch.Run("", docs);
+            var underDocs = Directory.GetFileSystemEntries(docs, "*", SearchOption.AllDirectories).Length;
+            Ok(all.Mode == "scoped" && all.Scope == docs && all.FileTotal == underDocs && all.Items.All(r => r.Path.StartsWith(docs + "\\", StringComparison.OrdinalIgnoreCase)), "--in Docs with nothing typed: everything under it (" + all.FileTotal + " = " + underDocs + "), nothing else");
+            Ok(!all.Items.Any(r => string.Equals(r.Path, docs, StringComparison.OrdinalIgnoreCase)), "the scope folder itself isn't a result");
+            var b = srch.Run("budget", docs);
+            Ok(b.Items.Count == 2 && b.Items.All(r => r.Group == Groups.Files) && !b.Items.Any(r => r.Group == Groups.Web || r.Group == Groups.Apps), "scoped: only files and folders (no apps, sums, settings or web)");
+            Ok(srch.Run("budget", Path.Combine(Root, "Pictures")).FileTotal == 0 && srch.Run("receipt", docs).FileTotal == 1, "scoped: a word outside the folder finds nothing; inside it does");
+            Ok(srch.Run("ext:pdf", docs).FileTotal == 2 && srch.Run("ext:pdf", Path.Combine(Root, @"Docs\Tax")).FileTotal == 2 && srch.Run("ext:pdf", Path.Combine(Root, "Music")).FileTotal == 0, "scoped + filters");
+            var missing = srch.Run("x", Path.Combine(Root, "Secret"));
+            Ok(missing.ScopeMissing && missing.FileTotal == 0, "a folder that isn't in the index (excluded) is said so");
+            Ok(srch.Run("budget").Items.Any(r => r.Group == Groups.Web), "without a scope everything is back");
+            // refining while typing inside a scope stays inside it
+            var r1 = srch.Run("re", docs); var r2 = srch.Run("rec", docs);
+            Ok(r2.FileRefined && r2.Items.All(r => r.Path.StartsWith(docs + "\\", StringComparison.OrdinalIgnoreCase)) && r2.FileTotal <= r1.FileTotal, "typing in a scope refines the scoped matches");
+            // the command line
+            string f, t;
+            Ok(Program.ParseIn(new[] { "--in", @"C:\Some Folder", "tax", "2025" }, out f, out t) && f == @"C:\Some Folder" && t == "tax 2025", "--in \"<folder>\" tax 2025 -> folder + text");
+            Ok(Program.ParseIn(new[] { "--tray", "--in", "\"D:\\x\\\"" }, out f, out t) && f == @"D:\x\" && t == null, "--in alone (a stray quote from a trailing backslash is dropped)");
+            Ok(!Program.ParseIn(new[] { "--in" }, out f, out t) && !Program.ParseIn(new[] { "--tray" }, out f, out t) && !Program.ParseIn(new[] { "--in", "--tray" }, out f, out t), "--in without a folder is ignored");
+            s.Dispose();
+        }
+
+        // ---------------- 1.1: regex: with its time limits, and typo-tolerant app matching
+        static void RegexAndFuzzy()
+        {
+            var now = DateTime.Now; int nm = Native.Minutes(now.ToUniversalTime());
+            var q = FileQuery.Parse("regex:^IMG_\\d+\\.jpg$ ext:jpg", now);
+            Ok(q.Regex == "^IMG_\\d+\\.jpg$" && q.Exts.Contains("jpg") && q.Problems.Count == 0 && q.HasFilters, "regex: parses (with other filters)");
+            var bad = FileQuery.Parse("regex:([a-", now);
+            Ok(bad.Regex == null && bad.Problems.Count == 1 && bad.Problems[0].Contains("not a valid pattern"), "a broken pattern is shown under the box, not guessed");
+            Ok(FileQuery.Parse("regex:\"a b\"", now).Regex == "a b", "a quoted pattern keeps its spaces");
+            var s = Service(false); s.Start(false, false); s.WaitIdle(20000);
+            Func<string, List<string>> run = t => FileSearch.Run(s.Live, FileQuery.Parse(t, now), 50, nm, null).Top.Select(h => h.Name).OrderBy(x => x).ToList();
+            Ok(run("regex:^img_000[12]\\.jpg$").SequenceEqual(new[] { "IMG_0001.jpg", "IMG_0002.jpg" }), "regex: matches names, any case");
+            Ok(run("regex:^file\\d5\\.dat$").SequenceEqual(new[] { "file05.dat", "file15.dat", "file25.dat", "file35.dat" }) && run("regex:^file\\d5\\.dat$ in:bulk").Count == 4 && run("regex:\\.pdf$ receipt").SequenceEqual(new[] { "receipt-0042.pdf" }), "regex: with words and filters");
+            s.Dispose();
+            // a runaway pattern: the per-name timeout stops it, and the search says the results are partial
+            var ix = new FileIndex();
+            ix.Lock.EnterWriteLock(); try { int r = ix.AddRoot("Z:"); for (int i = 0; i < 400; i++) ix.Add(r, new string('a', 34) + "!" + i, 0, 1, nm); } finally { ix.Lock.ExitWriteLock(); }
+            var oldT = FileSearch.RegexMatchTimeout; FileSearch.RegexMatchTimeout = TimeSpan.FromMilliseconds(40);
+            var sw = Stopwatch.StartNew(); var hits = FileSearch.Run(ix, FileQuery.Parse("regex:^(a+)+$", now), 8, nm, null); var ms = sw.ElapsedMilliseconds;
+            FileSearch.RegexMatchTimeout = oldT;
+            Ok(hits.RegexStopped && ms < 3000, "catastrophic backtracking is stopped by the per-name timeout (" + ms + " ms)");
+            // the budget for the whole search
+            var big = Synthetic.Build(300000, 5, DateTime.UtcNow); var oldB = FileSearch.RegexBudgetMs; FileSearch.RegexBudgetMs = 5;
+            sw.Restart(); var h2 = FileSearch.Run(big, FileQuery.Parse("regex:(e.*){3}x", now), 8, nm, null); var ms2 = sw.ElapsedMilliseconds;
+            FileSearch.RegexBudgetMs = oldB;
+            Ok(h2.RegexStopped && ms2 < 1500, "the whole regex search stops at its time budget (" + ms2 + " ms with a 5 ms budget)");
+            var st = new FindSettings(); st.Fix();
+            var srch = new Searcher { S = st, Apps = new AppCatalog(), Index = () => ix, Now = () => now };
+            FileSearch.RegexMatchTimeout = TimeSpan.FromMilliseconds(40);
+            var sr = srch.Run("regex:^(a+)+$"); FileSearch.RegexMatchTimeout = oldT;
+            Ok(sr.Notes.Contains(FileSearch.RegexStoppedNote) && sr.Problems.Count == 0, "the search bar says a stopped regex search is partial");
+            sw.Restart(); var normal = FileSearch.Run(big, FileQuery.Parse("regex:^dragon.*\\.png$", now), 8, nm, null);
+            Ok(!normal.RegexStopped && normal.Total > 0, "an ordinary pattern on 300,000 names: " + normal.Total + " matches in " + sw.ElapsedMilliseconds + " ms");
+            big = null;
+            // apps: typos
+            var apps = Controller.SampleApps(); var set = new FindSettings(); set.Fix();
+            Func<string, List<string>> find = t => apps.Search(FileQuery.Tokens(t), set, nm, 5).Select(kv => kv.Key.Name).ToList();
+            Ok(find("notpad").FirstOrDefault() == "Notepad" && find("calcualtor").FirstOrDefault() == "Calculator" && find("fierfox").FirstOrDefault() == "Firefox", "fuzzy apps: notpad, calcualtor, fierfox");
+            Ok(find("visul studio").FirstOrDefault() == "Visual Studio Code" && find("termnal").FirstOrDefault() == "Terminal" && find("sniping").FirstOrDefault() == "Snipping Tool", "fuzzy apps: several words, a missing letter, a doubled letter");
+            Ok(find("qwerty").Count == 0 && find("zzz").Count == 0 && find("qz").Count == 0, "nonsense and short words don't match fuzzily");
+            Ok(find("paint").FirstOrDefault() == "Paint" && AppCatalog.Score(apps.Items.First(a => a.Name == "Paint"), new[] { "paint" }, set, nm) > AppCatalog.Score(apps.Items.First(a => a.Name == "Paint"), new[] { "pain" + "y" }, set, nm), "an exact match ranks above a fuzzy one");
+            Ok(AppCatalog.Osa("abcd", "abdc") == 1 && AppCatalog.Osa("kitten", "sitting") == 3 && AppCatalog.Osa("", "ab") == 2, "edit distance (a swap is one edit)");
+        }
+
+        // ---------------- 1.1: the preview pane's readers
+        static void PreviewReader()
+        {
+            var dir = D(@"..\preview");
+            Func<string, byte[], string> put = (name, bytes) => { var p = Path.Combine(dir, name); File.WriteAllBytes(p, bytes); madeFiles.Add(p); return p; };
+            var utf8 = put("notes.txt", new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding8("first line\r\nsecond\twith a tab\r\ncafé ☕\r\n")).ToArray());
+            var l = PreviewText.Read(utf8, 40, 16384, 160);
+            Ok(l != null && l[0] == "first line" && l[1] == "second    with a tab" && l[2] == "café ☕", "UTF-8 with a BOM, CRLF, a tab");
+            var u16 = put("wide.log", new byte[] { 0xFF, 0xFE }.Concat(System.Text.Encoding.Unicode.GetBytes("línea uno\nzwei")).ToArray());
+            l = PreviewText.Read(u16, 40, 16384, 160);
+            Ok(l != null && l.SequenceEqual(new[] { "línea uno", "zwei" }), "UTF-16 with a BOM");
+            var bin = put("data.json", new byte[] { 0x7B, 0x00, 0x01, 0x02, 0x7D });
+            Ok(PreviewText.Read(bin, 40, 16384, 160) == null, "a file with NUL bytes is not shown as text");
+            var lng = put("long.md", Encoding8(new string('x', 500) + "\n" + string.Join("\n", Enumerable.Range(1, 100).Select(i => "line " + i))));
+            l = PreviewText.Read(lng, 10, 16384, 120);
+            Ok(l.Count == 10 && l[0].Length == 121 && l[0].EndsWith("…") && l[9] == "line 9", "long lines are cut, at most N lines");
+            var cut = put("cut.txt", Encoding8("ab€€€€€€€€"));   // € is 3 bytes: read 6 bytes = "ab" + 1 euro + 1 byte of the next
+            l = PreviewText.Read(cut, 5, 6, 100);
+            Ok(l != null && l[0] == "ab€", "reading stops mid-character without breaking the text (" + (l == null ? "null" : l[0]) + ")");
+            var ansi = put("old.ini", new byte[] { 0x63, 0x61, 0x66, 0xE9, 0x0A, 0x6F, 0x6B });   // "café" in Windows-1252
+            l = PreviewText.Read(ansi, 5, 1000, 100);
+            Ok(l != null && l.Count == 2 && l[1] == "ok" && l[0].StartsWith("caf"), "not UTF-8: the PC's ANSI code page");
+            var empty = put("empty.txt", new byte[0]); l = PreviewText.Read(empty, 5, 1000, 100);
+            Ok(l != null && l.Count == 1 && l[0] == "", "an empty file is empty, not an error");
+            Ok(PreviewText.Read(Path.Combine(dir, "nope.txt"), 5, 100, 100) == null, "a missing file gives nothing (no exception)");
+            var info = Preview.FromDisk(utf8, false);
+            Ok(info.Size == new FileInfo(utf8).Length && info.Modified.HasValue && info.Created.HasValue && info.Lines != null && info.Lines[0] == "first line" && info.Image == null, "preview of a text file: size, dates, first lines");
+            var dinfo = Preview.FromDisk(dir, true);
+            Ok(dinfo.IsDir && dinfo.Modified.HasValue && dinfo.Lines == null, "preview of a folder: dates");
+            Ok(Preview.FromDisk(Path.Combine(dir, "gone.txt"), false).Missing, "preview of a file that went away says so");
+            Ok(Preview.FromDisk(bin, false).Lines == null && Preview.FromDisk(Path.Combine(dir, "data.json"), false).Size == 5, "a binary file: size only");
+            // the background loader: newest request wins, off the calling thread
+            using (var loader = new PreviewLoader())
+            {
+                var done = new ManualResetEvent(false); PreviewInfo got = null; int thread = -1;
+                loader.Request(lng, false, null); loader.Request(utf8, false, p => { got = p; thread = Thread.CurrentThread.ManagedThreadId; done.Set(); });
+                Ok(done.WaitOne(5000) && got != null && got.Path == utf8 && thread != Thread.CurrentThread.ManagedThreadId, "the preview loads on its own thread; the newest request is the one answered");
+            }
+        }
+        static byte[] Encoding8(string s) { return new System.Text.UTF8Encoding(false).GetBytes(s); }
+
+        // ---------------- 1.1: result actions - recorded in the search bar; the real Recycle Bin / delete code only on temp files
+        static void ResultActions()
+        {
+            Snap.On = true; FindSettings.Frozen = true;
+            var c = Snaps.Seeded(Synthetic.Sample(Snaps.When.ToUniversalTime()));
+            var rec = (RecordingLauncher)c.Launcher;
+            var p = c.MakePopup(); p.Sync = true;
+            p.Text = "backup-2026-11-27"; p.Run();
+            var file = p.Selected;
+            Ok(file != null && file.Group == Groups.Files && file.Path.EndsWith("backup-2026-11-27.zip"), "a file is selected");
+            int n0 = rec.Log.Count; p.Confirm = q => false;
+            Ok(p.DoAction("recycle") == "cancelled" && rec.Log.Count == n0, "Delete asks first - No leaves the file alone");
+            string asked = null; p.Confirm = q => { asked = q; return true; };
+            Ok(p.DoAction("recycle") == null && rec.Log.Last() == "recycle " + file.Path && asked.Contains("Recycle Bin") && asked.Contains(file.Title), "Delete -> Yes -> to the Recycle Bin (recorded, not done)");
+            p.Text = "backup-2026-11-27"; p.Run();
+            p.DoAction("copyfile"); Ok(rec.Log.Last() == "copyfile " + file.Path, "Ctrl+C copies the file (recorded)");
+            p.Text = "backup-2026-11-27"; p.Run();
+            p.DoAction("properties"); Ok(rec.Log.Last() == "properties " + file.Path, "Alt+Enter: Properties (recorded)");
+            p.DoAction("openwith"); Ok(rec.Log.Last() == "openwith " + file.Path, "Open with... (recorded)");
+            p.DoAction("files"); Ok(rec.Log.Last() == "run " + FileOps.FilesExe() + " C:\\Backups", "Open in Hallow Files opens the file's folder there (recorded)");
+            var menu = p.MenuFor(file).Items.OfType<System.Windows.Controls.MenuItem>().Select(m => (string)m.Header).ToList();
+            Ok(menu.Contains("Open with...") && menu.Contains("Open in Hallow Files") && menu.Contains("Copy") && menu.Contains("Copy path") && menu.Contains("Move to the Recycle Bin") && menu.Contains("Properties"), "the right-click menu: " + string.Join(", ", menu));
+            p.Text = "Backups"; p.Run(); var folder = p.Last.Items.First(r => r.Group == Groups.Files && r.IsDir);
+            Ok(!p.MenuFor(folder).Items.OfType<System.Windows.Controls.MenuItem>().Any(m => (string)m.Header == "Open with...") && c.Act(folder, "openwith") != null, "folders have no Open with");
+            p.Text = "notepad"; p.Run(); int n1 = rec.Log.Count;
+            Ok(p.Selected.Group == Groups.Apps && p.DoAction("recycle") != null && p.DoAction("copyfile") != null && rec.Log.Count == n1, "file actions do nothing on apps");
+            p.Close(); c.Index.Dispose();
+            Snap.On = false; FindSettings.Frozen = false;
+            // the real calls, on temp files in the test folder only
+            var dir = D(@"..\actions");
+            var victim = Path.Combine(dir, "delete-me.txt"); File.WriteAllText(victim, "temp"); madeFiles.Add(victim);
+            Ok(FileOps.Delete(victim, false) == null && !File.Exists(victim), "IFileOperation deletes a temp file in the test folder (the real code path, without the Recycle Bin)");
+            var sub = D(@"..\actions\sub"); var inner = Path.Combine(sub, "x.txt"); File.WriteAllText(inner, "x"); madeFiles.Add(inner);
+            Ok(FileOps.Delete(sub, false) == null && !Directory.Exists(sub), "... and a temp folder with a file in it");
+            var outside = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "win.ini");
+            Ok(FileOps.Delete(outside, true).StartsWith("Test mode") && File.Exists(outside), "test mode refuses anything outside the test folder (nothing touched)");
+            Ok(FileOps.Delete(Path.Combine(dir, "never-there.txt"), false) != null, "a file that isn't there: said so");
+            var data = FileOps.FileDropData(new[] { victim });
+            var effect = data.GetData("Preferred DropEffect") as MemoryStream;
+            Ok(data.GetFileDropList().Contains(victim) && effect != null && effect.ToArray()[0] == 1, "Ctrl+C builds Explorer's file drop list with \"copy\" (not put on the real clipboard here)");
+        }
+
+        // ---------------- 1.1: removable drives (opt-in, indexed while plugged in) and network shares (no watcher, refreshed)
+        static void RemovableAndNetwork()
+        {
+            Family.Stopping = false;
+            var c = new Controller(false, new RecordingLauncher(), FakeFamilyLink.Sample(), new FakeProcesses(), Controller.SampleApps());
+            c.S.Excludes.Add(Path.Combine(Root, "Secret"));
+            var fake = (FakeDrives)c.Drives;
+            var usb = D(@"..\usb1"); F(@"..\usb1\photos\trip-001.jpg", 100); F(@"..\usb1\notes.txt", 10);
+            var other = D(@"..\usb2"); F(@"..\usb2\other.txt", 10);
+            usb = Path.GetFullPath(usb); other = Path.GetFullPath(other);
+            lock (fake.Items)
+            {
+                fake.Items.Add(new DriveDesc { Root = usb, Kind = "removable", Id = "vol:TEST0001", Label = "Test stick", Format = "exFAT", Total = 1 << 30, Ready = true });
+                fake.Items.Add(new DriveDesc { Root = other, Kind = "removable", Id = "vol:TEST0002", Label = "Other stick", Ready = true });
+            }
+            c.CheckDrives(false);
+            c.Index.Start(false, false);
+            Ok(c.Index.WaitIdle(20000), "index with a USB drive plugged in but not switched on");
+            Func<string, bool> has = p => { var ix = c.Index.Live; ix.Lock.EnterReadLock(); try { return ix.Find(p) >= 0; } finally { ix.Lock.ExitReadLock(); } };
+            Ok(!has(Path.Combine(usb, "notes.txt")) && !c.Roots().Contains(usb), "a removable drive isn't indexed until you switch it on");
+            Ok(c.RemovableChoices().Count == 2 && c.RemovableChoices().All(t => t.Item4 && !t.Item3), "Settings lists both plugged-in drives, off");
+            c.SetRemovable("vol:TEST0001", true);
+            Ok(Until(() => has(Path.Combine(usb, @"photos\trip-001.jpg")), 8000) && c.Index.WaitIdle(8000), "switched on: walked and in the index");
+            Ok(!has(Path.Combine(other, "other.txt")), "the other stick stays out");
+            F(@"..\usb1\photos\trip-002.jpg", 100);
+            Ok(Until(() => has(Path.Combine(usb, @"photos\trip-002.jpg")), 8000), "watched while it's plugged in: a new file appears");
+            lock (fake.Items) fake.Items[0].Ready = false;   // pulled out
+            c.CheckDrives(false);
+            Ok(Until(() => !has(usb) && !has(Path.Combine(usb, "notes.txt")), 8000) && !c.Index.CurrentRoots.Contains(usb), "pulled out: it leaves the index");
+            Ok(c.RemovableChoices().Any(t => t.Item1 == "vol:TEST0001" && t.Item3 && !t.Item4 && t.Item2.Contains("not plugged in")), "Settings remembers it (not plugged in)");
+            lock (fake.Items) fake.Items[0].Ready = true;    // plugged back in
+            c.CheckDrives(false);
+            Ok(Until(() => has(Path.Combine(usb, @"photos\trip-002.jpg")), 8000), "plugged back in: indexed again");
+            var st = c.StatusJson();
+            Ok(st.Contains("\"removableDrives\":1") && !st.Contains("usb1") && !st.Contains(":\\\\"), "status: a count of removable drives, no names");
+            c.SetRemovable("vol:TEST0001", false);
+            Ok(Until(() => !has(usb), 8000), "switched off: dropped at once");
+            // network: only when added; this one "doesn't support" change notifications, so it's refreshed instead of watched
+            var share = Path.GetFullPath(D(@"..\share")); F(@"..\share\team\plan.docx", 100);
+            c.Index.TryWatchNetwork = r => false;
+            Ok(c.AddNetworkShare(@"C:\Windows") != null, "test mode: a network folder outside the test folder is refused");
+            Ok(c.AddNetworkShare(share) == null && c.RootKind(share) == "network", "a network folder is added");
+            Ok(Until(() => has(Path.Combine(share, @"team\plan.docx")), 8000) && c.Index.WaitIdle(8000), "the share is walked");
+            Ok(c.Index.UnwatchedCount == 1, "no watcher when the share doesn't support change notifications");
+            F(@"..\share\team\later.docx", 100);
+            Thread.Sleep(1200);
+            Ok(!has(Path.Combine(share, @"team\later.docx")), "without a watcher a new file waits for the next refresh");
+            long before = Interlocked.Read(ref c.Index.Refreshes);
+            c.RefreshNetworkNow();
+            Ok(Until(() => has(Path.Combine(share, @"team\later.docx")) && has(Path.Combine(share, @"team\plan.docx")), 8000) && Interlocked.Read(ref c.Index.Refreshes) > before, "the refresh walks it on the side and swaps it in");
+            lock (fake.Items) fake.Down.Add(share);
+            c.CheckDrives(true);
+            Ok(Until(() => !has(share), 8000), "a share that stops answering leaves the index");
+            lock (fake.Items) fake.Down.Remove(share);
+            c.CheckDrives(true);
+            Ok(Until(() => has(Path.Combine(share, @"team\later.docx")), 8000), "and comes back when it answers again");
+            c.RemoveNetworkShare(share);
+            Ok(Until(() => !has(share), 8000) && c.Index.UnwatchedCount == 0, "removed in Settings: out of the index");
+            c.Index.Dispose(); c.StopForTests();
+            foreach (var n in new[] { "settings.json", "settings.json.tmp" }) { var pth = Path.Combine(Dir, n); if (File.Exists(pth)) File.Delete(pth); }
+        }
+
         // ---------------- 1.5 million entries: build, then search timings (median / p95)
         static void Timing()
         {
@@ -497,7 +801,6 @@ namespace HallowFind.Tests
             Console.WriteLine("     typing, keystroke by keystroke (" + typed.Count + "): median " + tmed.ToString("0.0", Inv) + " ms, p95 " + tp95.ToString("0.0", Inv) + " ms, max " + tmax.ToString("0.0", Inv) + " ms");
             Ok(med < 30, "1.5 M entries: median fresh search " + med.ToString("0.0", Inv) + " ms (< 30 ms)");
             Ok(tp95 < 30, "1.5 M entries: p95 while typing " + tp95.ToString("0.0", Inv) + " ms (< 30 ms)");
-            Console.WriteLine("     (the max is the first path: query, which builds the folder-path cache once)");
             // save / load speed at this size (in the test folder, deleted after)
             var bin = Path.Combine(Dir, "synthetic.bin");
             sw.Restart(); ix.Lock.EnterReadLock(); try { ix.Save(bin); } finally { ix.Lock.ExitReadLock(); } var saveS = sw.Elapsed.TotalSeconds;
@@ -541,6 +844,19 @@ namespace HallowFind.Tests
             Ok(texts.Any(t => t.Contains("8 of ")) && texts.Contains("backup-2026-11-27.zip"), "rows and the \"8 of N\" count are drawn");
             p.Text = ""; p.Run();
             Ok(Texts(p.Content as DependencyObject).Contains("RECENT APPS") && Texts(p.Content as DependencyObject).Contains("TRY"), "empty bar: recent apps and tips");
+            // 1.1: scoped (--in) and the preview pane
+            p.Scope = @"C:\Users\Alex\Documents"; p.Text = ""; p.Run();
+            var stexts = Texts(p.Content as DependencyObject);
+            Ok(p.Last.Mode == "scoped" && stexts.Contains("IN THIS FOLDER - NEWEST FIRST") && stexts.Contains("in Documents") && p.Last.Items.All(r => r.Path.StartsWith(@"C:\Users\Alex\Documents\")), "scoped bar: the chip, newest first, only that folder");
+            p.Scope = null; p.Text = "budget"; p.Run();
+            Ok(p.Last.Mode != "scoped" && p.Last.Items.Any(r => r.Group == Groups.Web), "the chip's x / Backspace: everywhere again");
+            p.PreviewOn = true; p.Text = "website\\readme.md"; p.Run();
+            var ptexts = Texts(p.Content as DependencyObject);
+            Ok(Math.Abs(p.Width - (SearchPopup.W + 2 * SearchPopup.Pad + SearchPopup.PreviewW)) < 0.5 && p.LastPreview != null && p.LastPreview.Lines != null && ptexts.Contains("Modified") && ptexts.Any(t => t.Contains("# website")), "Ctrl+P: the preview pane shows the selected file's first lines, size and dates");
+            p.Text = "aurora"; p.Run();
+            Ok(p.LastPreview != null && p.LastPreview.Image != null, "... and a picture's thumbnail");
+            p.PreviewOn = false;
+            Ok(Math.Abs(p.Width - (SearchPopup.W + 2 * SearchPopup.Pad)) < 0.5 && c.S.Preview == false, "Ctrl+P again hides it (and the setting follows)");
             p.Close();
             var mw = new MainWindow(c); var pages = new Dictionary<string, List<string>>();
             foreach (var pg in new[] { "index", "settings", "tips" }) { mw.Go(pg); pages[pg] = Texts(mw.Content as DependencyObject); }
@@ -585,6 +901,14 @@ namespace HallowFind.Tests
             Ok(!names.Any(n => st.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0) && !st.Contains(":\\\\") && !st.Contains(Path.GetFileName(Dir)), "status has no file names, folder names or paths");
             Ok(Send("search budget").StartsWith("error ") && Send("find budget").StartsWith("error ") && Send("query x").StartsWith("error "), "there is no search over the pipe");
             Ok(Send("open") == "ok" && Send("open settings") == "ok" && Send("open nowhere").StartsWith("error ") && rec.Log.Count == 0, "open works (no window in test mode, nothing launched)");
+            // open-in <folder>: the folder goes in, only ok / error comes back
+            var docs = Path.Combine(Root, "Docs");
+            var oi = Send("open-in " + docs);
+            Ok(oi == "ok" && c.LastScope == docs && c.LastScopeText == "" && rec.Log.Count == 0, "pipe: open-in <folder> -> ok (scoped search bar; nothing launched)");
+            Ok(Send("open-in " + Path.Combine(Root, "Docs\\Tax") + "\tbudget 2026") == "ok" && c.LastScope == Path.Combine(Root, "Docs\\Tax") && c.LastScopeText == "budget 2026", "pipe: open-in <folder><TAB>text (what --in sends) -> ok");
+            var oiBad = Send("open-in " + Path.Combine(Root, "no-such-folder")); var oiOut = Send("open-in " + Environment.GetFolderPath(Environment.SpecialFolder.Windows)); var oiNone = Send("open-in");
+            Ok(oiBad.StartsWith("error ") && oiOut.StartsWith("error ") && (oiNone ?? "error").StartsWith("error ") && !(oiBad + oiOut).Contains(":\\") && !(oiBad + oiOut).Contains("no-such-folder"), "pipe: open-in errors never repeat the path (" + oiBad + " / " + oiOut + ")");
+            Ok(Send("open-in relative\\folder").StartsWith("error "), "pipe: open-in needs a full path");
             var menu = Send("menu");
             Ok(menu.StartsWith("ok ") && menu.Contains("\"id\":\"search\"") && menu.Contains("\"id\":\"rebuild\"") && menu.Contains("\"id\":\"settings\""), "menu for Hub's tray: Search, Rebuild index, Settings");
             var rb = Send("rebuild");

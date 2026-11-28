@@ -1,6 +1,9 @@
 // Hallow Find - the search bar: opens centred on the monitor the mouse is on, keyboard first. Type; Up / Down move; Tab / Shift+Tab
-// jump between groups; Enter opens (copies for a sum); Ctrl+Enter opens the containing folder; Ctrl+Shift+C copies the path;
-// Esc (or clicking elsewhere) closes. Searching runs off the UI thread, newest text wins.
+// jump between groups; Enter opens (copies for a sum); Ctrl+Enter opens the containing folder; Esc (or clicking elsewhere) closes.
+// On a file or folder: Ctrl+C copies the file, Ctrl+Shift+C its path, Alt+Enter shows Properties, Delete (with the caret at the end
+// of the box) moves it to the Recycle Bin after asking, right-click / the menu key opens the rest (Open with..., Open in Hallow Files).
+// Ctrl+P shows / hides the preview pane. "--in <folder>" opens it scoped to one folder (a chip in the box; Backspace on an empty box
+// or the chip's x removes it). Searching runs off the UI thread, newest text wins.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -19,26 +22,35 @@ namespace HallowFind
 {
     public class SearchPopup : Window
     {
-        public const double W = 720, Pad = 18;
-        public Func<string, SearchResults> Search;          // may run on a worker thread
+        public const double W = 720, Pad = 18, PreviewW = 300;
+        public Func<string, string, SearchResults> Search;  // (text, scope folder or null) - may run on a worker thread
         public Func<Result, bool, string> Pick;             // (result, containing folder) -> error text or null
         public Func<Result, string> CopyPath;
+        public Func<Result, string, string> Act;            // (result, copyfile | properties | openwith | recycle | files) -> error or null
+        public Func<string, bool> Confirm;                  // asks a yes / no question (null = a message box)
+        public Func<bool> FilesInstalled = () => false;     // "Open in Hallow Files" is offered
         public Func<Result, ImageSource> IconFor;            // shell icons (null in --snap / tests)
         public Func<string[]> Status;                        // { icon, text } for the footer
-        public bool Sync;                                    // --snap / tests: search on the UI thread
+        public Func<string, int> FolderItems;               // the preview pane: entries in a folder (from the index)
+        public PreviewLoader Previews = new PreviewLoader();
+        public Action<bool> PreviewChanged;                  // Ctrl+P (the setting is saved)
+        public bool Sync;                                    // --snap / tests: search (and preview) on the UI thread
         public Action Opened;
+        public Action<string> Failed, Done;                  // an action went wrong / worked (a short notice)
 
         readonly TextBox box = new TextBox();
         readonly TextBlock placeholder = new TextBlock(), status = new TextBlock(), problems = new TextBlock();
         readonly StackPanel list = new StackPanel();
         readonly ScrollViewer sv = new ScrollViewer();
-        readonly Border statusIconHost = new Border();
+        readonly Border statusIconHost = new Border(), scopeChip = new Border(), previewHost = new Border();
         readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         List<Result> items = new List<Result>();
         readonly List<Border> rows = new List<Border>();
         public SearchResults Last;
-        int sel = -1, seq;
-        bool hiding;
+        int sel = -1, seq, previewSeq;
+        bool hiding, modal, previewOn;
+        string scope;
+        public PreviewInfo LastPreview;                      // tests / snaps: what the pane shows now
 
         public SearchPopup()
         {
@@ -49,10 +61,26 @@ namespace HallowFind
             Content = Build();
             box.TextChanged += (s, e) => { placeholder.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Run(); };
             PreviewKeyDown += Keys;
-            Deactivated += (s, e) => { if (!Snap.On) HideNow(); };
+            Deactivated += (s, e) => { if (!Snap.On && !modal) HideNow(); };
             tick.Tick += (s, e) => UpdateStatus();
+            Closed += (s, e) => { try { Previews.Dispose(); } catch { } };
         }
         public void Rebuild() { var t = box.Text; Content = Build(); box.Text = t; Run(); }
+
+        // ---- the preview pane (Ctrl+P)
+        public bool PreviewOn
+        {
+            get { return previewOn; }
+            set { if (previewOn == value) return; previewOn = value; Width = W + 2 * Pad + (value ? PreviewW : 0); Rebuild(); if (PreviewChanged != null) PreviewChanged(value); }
+        }
+        public void SetPreviewQuietly(bool on) { previewOn = on; Width = W + 2 * Pad + (on ? PreviewW : 0); }
+
+        // ---- the folder scope (--in)
+        public string Scope
+        {
+            get { return scope; }
+            set { scope = string.IsNullOrEmpty(value) ? null : value.TrimEnd('\\'); FillScopeChip(); Run(); }
+        }
 
         FrameworkElement Build()
         {
@@ -61,12 +89,14 @@ namespace HallowFind
             var g = new Grid();
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            // the box
+            // the box (with the scope chip in front of it)
             var top = new Grid { Margin = new Thickness(18, 14, 18, 12) };
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) }); top.ColumnDefinitions.Add(new ColumnDefinition());
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); top.ColumnDefinitions.Add(new ColumnDefinition());
             var mag = Icons.Make("magnifying-glass", 19, Accent.Brush); mag.VerticalAlignment = VerticalAlignment.Center; mag.HorizontalAlignment = HorizontalAlignment.Left; top.Children.Add(mag);
-            var field = new Grid(); Grid.SetColumn(field, 1); top.Children.Add(field);
-            placeholder.Text = "Search apps, files, settings - or type a sum"; placeholder.FontSize = 19; placeholder.Foreground = Ui.Res("Muted"); placeholder.VerticalAlignment = VerticalAlignment.Center; placeholder.IsHitTestVisible = false;
+            var scp = scopeChip.Parent as Panel; if (scp != null) scp.Children.Remove(scopeChip);
+            Grid.SetColumn(scopeChip, 1); top.Children.Add(scopeChip); FillScopeChip();
+            var field = new Grid(); Grid.SetColumn(field, 2); top.Children.Add(field);
+            placeholder.FontSize = 19; placeholder.Foreground = Ui.Res("Muted"); placeholder.VerticalAlignment = VerticalAlignment.Center; placeholder.IsHitTestVisible = false;
             placeholder.Margin = new Thickness(3, 0, 0, 0);
             var oldParent = box.Parent as Panel; if (oldParent != null) oldParent.Children.Remove(box);
             box.FontSize = 19; box.Background = Brushes.Transparent; box.BorderThickness = new Thickness(0); box.Foreground = Ui.Res("Text"); box.CaretBrush = Accent.Brush;
@@ -76,16 +106,23 @@ namespace HallowFind
             field.Children.Add(placeholder); field.Children.Add(box);
             g.Children.Add(top);
             var line = new Border { Height = 1, Background = Ui.Res("Line") }; Grid.SetRow(line, 1); g.Children.Add(line);
-            // results
+            // results (and the preview pane beside them)
             var lp = list.Parent as ContentControl; if (lp != null) lp.Content = null;
             var sp = sv.Parent as Panel; if (sp != null) sp.Children.Remove(sv);
             sv.Content = list; sv.MaxHeight = 560; sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled; sv.Focusable = false;
             list.Margin = new Thickness(8, 6, 8, 6);
-            Grid.SetRow(sv, 2); g.Children.Add(sv);
+            var mid = new Grid();
+            mid.ColumnDefinitions.Add(new ColumnDefinition()); mid.ColumnDefinitions.Add(new ColumnDefinition { Width = previewOn ? new GridLength(PreviewW) : new GridLength(0) });
+            mid.Children.Add(sv);
+            var php = previewHost.Parent as Panel; if (php != null) php.Children.Remove(previewHost);
+            previewHost.BorderBrush = Ui.Res("Line"); previewHost.BorderThickness = new Thickness(1, 0, 0, 0); previewHost.Padding = new Thickness(14, 12, 14, 12);
+            previewHost.Visibility = previewOn ? Visibility.Visible : Visibility.Collapsed; previewHost.MinHeight = previewOn ? 300 : 0;
+            Grid.SetColumn(previewHost, 1); mid.Children.Add(previewHost);
+            Grid.SetRow(mid, 2); g.Children.Add(mid);
             // footer
             var foot = new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(0, 0, 13, 13), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(16, 7, 16, 8) };
             var fd = new DockPanel { LastChildFill = true };
-            var keys = new TextBlock { Text = "↑↓ move   Tab group   Enter open   Ctrl+Enter folder", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            var keys = new TextBlock { Text = "↑↓ move   Tab group   Enter open   Ctrl+Enter folder   Ctrl+P preview", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
             DockPanel.SetDock(keys, Dock.Right); fd.Children.Add(keys);
             var stp = status.Parent as Panel; if (stp != null) stp.Children.Remove(status);
             var sip = statusIconHost.Parent as Panel; if (sip != null) sip.Children.Remove(statusIconHost);
@@ -102,6 +139,7 @@ namespace HallowFind
             Grid.SetRow(foot, 3); g.Children.Add(foot);
             card.Child = g;
             UpdateStatus();
+            ShowPreview(LastPreview, Selected);
             return card;
         }
         static ControlTemplate BareBox()
@@ -109,6 +147,22 @@ namespace HallowFind
             var t = new ControlTemplate(typeof(TextBox));
             var sv = new FrameworkElementFactory(typeof(ScrollViewer)); sv.Name = "PART_ContentHost"; sv.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
             t.VisualTree = sv; return t;
+        }
+        void FillScopeChip()
+        {
+            placeholder.Text = scope == null ? "Search apps, files, settings - or type a sum" : "Search in this folder";
+            if (scope == null) { scopeChip.Child = null; scopeChip.Visibility = Visibility.Collapsed; return; }
+            scopeChip.Visibility = Visibility.Visible;
+            scopeChip.Background = Pal.Tint(60, "#F2C14E"); scopeChip.BorderBrush = Accent.Brush; scopeChip.BorderThickness = new Thickness(1); scopeChip.CornerRadius = new CornerRadius(7);
+            scopeChip.Padding = new Thickness(8, 3, 4, 3); scopeChip.Margin = new Thickness(0, 0, 10, 0); scopeChip.VerticalAlignment = VerticalAlignment.Center;
+            var spn = new StackPanel { Orientation = Orientation.Horizontal };
+            var ic = Icons.Make("folder", 13, Accent.Brush); ic.VerticalAlignment = VerticalAlignment.Center; ic.Margin = new Thickness(0, 0, 6, 0); spn.Children.Add(ic);
+            var name = System.IO.Path.GetFileName(scope); if (string.IsNullOrEmpty(name)) name = scope;
+            spn.Children.Add(new TextBlock { Text = "in " + (name.Length > 28 ? name.Substring(0, 27) + "…" : name), FontSize = 13, Foreground = Ui.Res("Text"), VerticalAlignment = VerticalAlignment.Center, ToolTip = scope });
+            var x = new Border { Background = Brushes.Transparent, Padding = new Thickness(6, 0, 4, 0), Cursor = Cursors.Hand, ToolTip = "Search everywhere (Backspace)", Child = Icons.Make("xmark", 10, Ui.Res("Muted")) };
+            x.MouseLeftButtonUp += (s, e) => { Scope = null; box.Focus(); };
+            spn.Children.Add(x);
+            scopeChip.Child = spn;
         }
 
         // ---- show / hide
@@ -129,11 +183,20 @@ namespace HallowFind
             if (Opened != null) Opened();
             Run();
         }
+        // opens scoped to a folder (--in / the pipe's open-in), with optional text already typed
+        public void ShowScoped(string folder, string text)
+        {
+            scope = folder.TrimEnd('\\'); FillScopeChip();
+            box.Text = text ?? "";
+            if (Showing) { Run(); box.CaretIndex = box.Text.Length; return; }
+            ShowCentered(); box.CaretIndex = box.Text.Length;
+        }
         static uint SafeDpi() { try { return Native.GetDpiForSystem(); } catch { return 96; } }
         public void HideNow()
         {
             if (hiding || !IsVisible) return; hiding = true; tick.Stop(); HiddenAt = DateTime.UtcNow;
             Hide();
+            if (scope != null) { scope = null; FillScopeChip(); }   // the next Alt+Space searches everywhere again
         }
         public bool Showing { get { return IsVisible && !hiding; } }
         public DateTime HiddenAt = DateTime.MinValue;
@@ -143,12 +206,12 @@ namespace HallowFind
         public void Run()
         {
             if (Search == null) return;
-            var text = box.Text; int my = ++seq;
-            if (Sync) { Apply(Search(text)); return; }
+            var text = box.Text; var sc = scope; int my = ++seq;
+            if (Sync) { Apply(Search(text, sc)); return; }
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 if (my != seq) return;   // newer text already waiting
-                SearchResults r; try { r = Search(text); } catch { return; }
+                SearchResults r; try { r = Search(text, sc); } catch { return; }
                 Dispatcher.BeginInvoke(new Action(() => { if (my == seq) Apply(r); }));
             });
         }
@@ -166,15 +229,20 @@ namespace HallowFind
                     group = it.Group;
                     int total; r.GroupTotals.TryGetValue(group, out total);
                     int shown = items.Count(x => x.Group == group);
-                    list.Children.Add(Header(r.Mode == "empty" ? "Recent apps" : group, total > shown ? shown.ToString("#,0", CultureInfo.InvariantCulture) + " of " + total.ToString("#,0", CultureInfo.InvariantCulture) : null, list.Children.Count == 0));
+                    var head = r.Mode == "empty" ? "Recent apps" : r.Mode == "scoped" ? (r.Text.Trim().Length == 0 ? "In this folder - newest first" : "In this folder") : group;
+                    list.Children.Add(Header(head, total > shown ? shown.ToString("#,0", CultureInfo.InvariantCulture) + " of " + total.ToString("#,0", CultureInfo.InvariantCulture) : null, list.Children.Count == 0));
                 }
                 var row = Row(it, i); rows.Add(row); list.Children.Add(row);
             }
             if (items.Count == 0 && r.Mode != "empty")
-                list.Children.Add(new TextBlock { Text = r.Mode == "calc" ? "Not a sum Hallow Find understands." : "Nothing found.", Foreground = Ui.Res("Muted"), Margin = new Thickness(12, 14, 12, 16), FontSize = 13 });
+                list.Children.Add(new TextBlock { Text = r.ScopeMissing ? "This folder isn't in the index (a drive that isn't indexed, or a folder left out) - search everywhere with Backspace." : r.Mode == "calc" ? "Not a sum Hallow Find understands." : "Nothing found.",
+                    Foreground = Ui.Res("Muted"), Margin = new Thickness(12, 14, 12, 16), FontSize = 13, TextWrapping = TextWrapping.Wrap });
             if (r.Mode == "empty") Tips();
-            problems.Text = r.Problems.Count == 0 ? "" : "Not understood: " + string.Join("; ", r.Problems);
-            problems.Visibility = r.Problems.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var notes = new List<string>();
+            if (r.Problems.Count > 0) notes.Add("Not understood: " + string.Join("; ", r.Problems));
+            notes.AddRange(r.Notes);
+            problems.Text = string.Join("   ", notes);
+            problems.Visibility = notes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             Select(sel);
             sv.ScrollToTop();
             UpdateStatus();
@@ -186,6 +254,7 @@ namespace HallowFind
                 new[] { "magnifying-glass", "report 2025", "every word must be in the name, in any order" },
                 new[] { "filter", "ext:pdf   size:>100mb   dm:week", "filters - more in Settings > Search tips" },
                 new[] { "folder-tree", "in:projects readme", "inside a folder whose path has \"projects\"" },
+                new[] { "code", "regex:^img_\\d{4}", "a regular expression on the name" },
                 new[] { "calculator", "15% of 80   10 km to mi", "sums and units - Enter copies the answer" },
                 new[] { "globe", "g weather   ddg news", "the web, in your default browser" },
                 new[] { "layer-group", "> night mode", "commands from the running Hallow apps" } };
@@ -193,7 +262,7 @@ namespace HallowFind
             {
                 var g = new Grid { Margin = new Thickness(10, 3, 10, 3) };
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) }); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(330) }); g.ColumnDefinitions.Add(new ColumnDefinition());
-                var ic = Icons.Make(t[0], 14, Ui.Res("Muted")); ic.HorizontalAlignment = HorizontalAlignment.Left; g.Children.Add(ic);
+                var ic = Icons.Make(Icons.Has(t[0]) ? t[0] : "magnifying-glass", 14, Ui.Res("Muted")); ic.HorizontalAlignment = HorizontalAlignment.Left; g.Children.Add(ic);
                 var a = new TextBlock { Text = t[1], FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Ui.Res("Text"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }; Grid.SetColumn(a, 1); g.Children.Add(a);
                 var b = new TextBlock { Text = t[2], FontSize = 11.5, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }; Grid.SetColumn(b, 2); g.Children.Add(b);
                 list.Children.Add(g);
@@ -224,13 +293,14 @@ namespace HallowFind
             if (!string.IsNullOrEmpty(it.Sub)) texts.Children.Add(new TextBlock { Text = it.Sub, FontSize = 11.5, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
             g.Children.Add(texts);
             var hint = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), Visibility = Visibility.Hidden, Tag = "hint" };
-            if (it.Path != null && it.Group != Groups.Web) hint.Children.Add(KeyChip("Ctrl+Enter", "folder"));
+            if (it.Path != null && it.Group != Groups.Web && !previewOn) hint.Children.Add(KeyChip("Ctrl+Enter", "folder"));
             hint.Children.Add(KeyChip("Enter", it.Hint.ToLowerInvariant()));
             Grid.SetColumn(hint, 2); g.Children.Add(hint);
             b.Child = g;
             b.MouseEnter += (s, e) => { if (sel != index) b.Background = Pal.Tint(90, "#2E2639"); };
             b.MouseLeave += (s, e) => { if (sel != index) b.Background = Brushes.Transparent; };
             b.MouseLeftButtonUp += (s, e) => { Select(index); Go((Keyboard.Modifiers & ModifierKeys.Control) != 0); };
+            b.MouseRightButtonUp += (s, e) => { Select(index); OpenMenu(b); e.Handled = true; };
             return b;
         }
         static FrameworkElement KeyChip(string key, string what)
@@ -258,7 +328,7 @@ namespace HallowFind
         }
         void Select(int i)
         {
-            if (rows.Count == 0) { sel = -1; return; }
+            if (rows.Count == 0) { sel = -1; RequestPreview(); return; }
             i = Math.Max(0, Math.Min(rows.Count - 1, i));
             for (int k = 0; k < rows.Count; k++)
             {
@@ -270,14 +340,18 @@ namespace HallowFind
             }
             sel = i;
             if (!Snap.On) rows[i].BringIntoView();
+            RequestPreview();
         }
         public Result Selected { get { return sel >= 0 && sel < items.Count ? items[sel] : null; } }
         public int SelectedIndex { get { return sel; } }
+        public void SelectIndex(int i) { Select(i); }
+        static bool IsFile(Result r) { return r != null && r.Group == Groups.Files && r.Path != null; }
 
         void Keys(object s, KeyEventArgs e)
         {
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0, shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            var mods = Keyboard.Modifiers;
+            bool ctrl = (mods & ModifierKeys.Control) != 0, shift = (mods & ModifierKeys.Shift) != 0, alt = (mods & ModifierKeys.Alt) != 0;
             switch (key)
             {
                 case Key.Escape: e.Handled = true; HideNow(); return;
@@ -286,10 +360,23 @@ namespace HallowFind
                 case Key.PageDown: e.Handled = true; Select(sel + 6); return;
                 case Key.PageUp: e.Handled = true; Select(sel - 6); return;
                 case Key.Tab: e.Handled = true; JumpGroup(shift ? -1 : 1); return;
-                case Key.Enter: e.Handled = true; Go(ctrl); return;
+                case Key.Enter:
+                    e.Handled = true;
+                    if (alt) { if (IsFile(Selected)) DoAction("properties"); return; }
+                    Go(ctrl); return;
+                case Key.P: if (ctrl && !alt) { e.Handled = true; PreviewOn = !PreviewOn; } return;
                 case Key.C:
-                    if (ctrl && shift && Selected != null && CopyPath != null) { e.Handled = true; var err = CopyPath(Selected); if (err == null) HideNow(); }
+                    if (ctrl && shift && Selected != null && CopyPath != null) { e.Handled = true; var err = CopyPath(Selected); if (err == null) HideNow(); return; }
+                    if (ctrl && !shift && box.SelectionLength == 0 && IsFile(Selected)) { e.Handled = true; DoAction("copyfile"); }
                     return;
+                case Key.Delete:
+                    if (!ctrl && !alt && box.SelectionLength == 0 && box.CaretIndex >= box.Text.Length && IsFile(Selected)) { e.Handled = true; DoAction("recycle"); }
+                    return;
+                case Key.Back:
+                    if (scope != null && box.Text.Length == 0) { e.Handled = true; Scope = null; }
+                    return;
+                case Key.Apps: e.Handled = true; if (sel >= 0 && sel < rows.Count) OpenMenu(rows[sel]); return;
+                case Key.F10: if (shift) { e.Handled = true; if (sel >= 0 && sel < rows.Count) OpenMenu(rows[sel]); } return;
             }
         }
         public void JumpGroup(int dir)
@@ -309,7 +396,139 @@ namespace HallowFind
             var err = Pick(r, folder);
             if (err != null && Failed != null) Failed(err);
         }
-        public Action<string> Failed;
+
+        // ---- result actions (files and folders)
+        public string DoAction(string action)
+        {
+            var r = Selected; if (!IsFile(r) || Act == null) return "Nothing to do with that.";
+            string err;
+            switch (action)
+            {
+                case "recycle":
+                    if (!Ask("Move \"" + r.Title + "\" to the Recycle Bin?" + (r.IsDir ? "\n\nEverything in this folder goes with it." : "") + "\n\nYou can restore it from the Recycle Bin.")) return "cancelled";
+                    err = Act(r, action);
+                    if (err == null) { if (Done != null) Done("Moved to the Recycle Bin"); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Sync ? 1 : 700) }; t.Tick += (s, e) => { t.Stop(); Run(); }; t.Start(); }
+                    break;
+                case "properties": case "openwith": case "files":
+                    if (!Sync) HideNow();   // Windows' own window takes over
+                    err = Act(r, action);
+                    break;
+                case "copyfile":
+                    err = Act(r, action);
+                    if (err == null) { if (Done != null) Done("Copied - paste it in Explorer"); HideNow(); }
+                    break;
+                default: err = Act(r, action); break;
+            }
+            if (err != null && Failed != null) Failed(err);
+            return err;
+        }
+        bool Ask(string question)
+        {
+            if (Confirm != null) return Confirm(question);
+            modal = true;
+            try { return MessageBox.Show(this, question, "Hallow Find", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes; }
+            finally { modal = false; Activate(); box.Focus(); }
+        }
+        // the right-click menu of the selected row
+        public ContextMenu MenuFor(Result r)
+        {
+            var m = new ContextMenu();
+            Func<string, string, Action, MenuItem> add = (text, gesture, a) => { var it = new MenuItem { Header = text, InputGestureText = gesture }; it.Click += (s, e) => a(); m.Items.Add(it); return it; };
+            add(r.Hint, "Enter", () => Go(false));
+            if (r.Path != null && r.Group != Groups.Web) add("Open the folder it's in", "Ctrl+Enter", () => Go(true));
+            if (IsFile(r))
+            {
+                if (!r.IsDir) add("Open with...", null, () => DoAction("openwith"));
+                if (FilesInstalled != null && FilesInstalled()) add("Open in Hallow Files", null, () => DoAction("files"));
+                m.Items.Add(new Separator());
+                add("Copy", "Ctrl+C", () => DoAction("copyfile"));
+            }
+            if (r.Path != null && CopyPath != null) add("Copy path", "Ctrl+Shift+C", () => { if (CopyPath(r) == null) HideNow(); });
+            if (IsFile(r))
+            {
+                m.Items.Add(new Separator());
+                add("Move to the Recycle Bin", "Delete", () => DoAction("recycle"));
+                add("Properties", "Alt+Enter", () => DoAction("properties"));
+            }
+            return m;
+        }
+        void OpenMenu(FrameworkElement at)
+        {
+            var r = Selected; if (r == null) return;
+            var m = MenuFor(r); m.PlacementTarget = at; m.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom; m.HorizontalOffset = 40;
+            m.IsOpen = true;
+        }
+
+        // ---- the preview pane
+        void RequestPreview()
+        {
+            if (!previewOn) return;
+            var r = Selected; int my = ++previewSeq;
+            if (!IsFile(r)) { LastPreview = null; ShowPreview(null, r); return; }
+            ShowPreview(new PreviewInfo { Path = r.Path, Name = r.Title, IsDir = r.IsDir, Size = -2 }, r);   // "loading"
+            Action<PreviewInfo> done = info =>
+            {
+                if (info != null && info.IsDir && FolderItems != null) try { info.Items = FolderItems(info.Path); } catch { }
+                if (info != null && info.Image != null && !info.Image.IsFrozen) try { info.Image.Freeze(); } catch { }
+                if (Sync) { LastPreview = info; ShowPreview(info, r); return; }
+                Dispatcher.BeginInvoke(new Action(() => { if (my == previewSeq) { LastPreview = info; ShowPreview(info, Selected); } }));
+            };
+            if (Sync) { PreviewInfo info = null; try { info = Previews.Source(r.Path, r.IsDir); } catch { } done(info); }
+            else Previews.Request(r.Path, r.IsDir, done);
+        }
+        void ShowPreview(PreviewInfo p, Result r)
+        {
+            if (!previewOn) { previewHost.Child = null; return; }
+            var sp = new StackPanel();
+            previewHost.Child = sp;
+            if (r == null) { sp.Children.Add(new TextBlock { Text = "Nothing selected", Foreground = Ui.Res("Muted"), FontSize = 12 }); return; }
+            if (!IsFile(r))
+            {
+                var ic = Icons.Make(Icons.Has(r.Fa) ? r.Fa : "file", 34, Ui.Res("Muted")); ic.HorizontalAlignment = HorizontalAlignment.Left; ic.Margin = new Thickness(0, 4, 0, 12); sp.Children.Add(ic);
+                sp.Children.Add(new TextBlock { Text = r.Title, FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+                if (!string.IsNullOrEmpty(r.Sub)) sp.Children.Add(new TextBlock { Text = r.Sub, FontSize = 11.5, Foreground = Ui.Res("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+                return;
+            }
+            // the picture / the text / a big icon
+            if (p != null && p.Image != null)
+            {
+                var img = new Image { Source = p.Image, MaxWidth = PreviewW - 30, MaxHeight = 220, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                sp.Children.Add(new Border { CornerRadius = new CornerRadius(6), ClipToBounds = true, Child = img, HorizontalAlignment = HorizontalAlignment.Left });
+            }
+            else if (p != null && p.Lines != null)
+            {
+                var tb = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5, Foreground = Ui.Res("Text"), TextWrapping = TextWrapping.NoWrap, Text = p.Lines.Count == 0 ? "(empty)" : string.Join("\n", p.Lines.Take(22)) };
+                sp.Children.Add(new Border { Background = Ui.Res("Panel"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 0, 0, 10), MaxHeight = 260, ClipToBounds = true, Child = tb });
+            }
+            else
+            {
+                var ic = Icons.Make(Icons.Has(r.Fa) ? r.Fa : "file", 40, r.IsDir ? Accent.Brush : (Brush)Ui.Res("Muted")); ic.HorizontalAlignment = HorizontalAlignment.Left; ic.Margin = new Thickness(0, 4, 0, 14); sp.Children.Add(ic);
+            }
+            sp.Children.Add(new TextBlock { Text = r.Title, FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            var folder = System.IO.Path.GetDirectoryName(r.Path.TrimEnd('\\'));
+            if (!string.IsNullOrEmpty(folder)) sp.Children.Add(new TextBlock { Text = folder, FontSize = 11, Foreground = Ui.Res("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 10) });
+            var facts = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+            facts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(78) }); facts.ColumnDefinitions.Add(new ColumnDefinition());
+            Action<string, string> fact = (k, v) =>
+            {
+                int row = facts.RowDefinitions.Count; facts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var a = new TextBlock { Text = k, FontSize = 11.5, Foreground = Ui.Res("Muted"), Margin = new Thickness(0, 1, 0, 1) }; Grid.SetRow(a, row); facts.Children.Add(a);
+                var b = new TextBlock { Text = v, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 1) }; Grid.SetRow(b, row); Grid.SetColumn(b, 1); facts.Children.Add(b);
+            };
+            var inv = CultureInfo.InvariantCulture;
+            if (p == null) fact("", "No preview.");
+            else if (p.Size == -2) fact("", "Loading...");
+            else if (p.Missing) fact("", "It isn't there any more.");
+            else
+            {
+                if (p.IsDir) { if (p.Items >= 0) fact("Items", p.Items.ToString("#,0", inv)); }
+                else if (p.Size >= 0) fact("Size", Searcher.Size(p.Size) + (p.Size >= 1024 ? "  (" + p.Size.ToString("#,0", inv) + " bytes)" : ""));
+                if (p.Modified.HasValue) fact("Modified", p.Modified.Value.ToString("yyyy-MM-dd  HH:mm", inv));
+                if (p.Created.HasValue) fact("Created", p.Created.Value.ToString("yyyy-MM-dd  HH:mm", inv));
+            }
+            sp.Children.Add(facts);
+        }
 
         public void UpdateStatus()
         {
@@ -317,7 +536,7 @@ namespace HallowFind
             var st = Status(); if (st == null || st.Length < 2) return;
             status.Text = st[1];
             statusIconHost.Child = Icons.Make(Icons.Has(st[0]) ? st[0] : "hard-drive", 12, st[0] == "spinner" || st[0] == "pause" ? Accent.Brush : (Brush)Ui.Res("Muted"));
-            if (Last != null && Last.FileTotal > 0 && !string.IsNullOrEmpty(Last.Text))
+            if (Last != null && Last.FileTotal > 0 && (!string.IsNullOrEmpty(Last.Text) || Last.Scope != null))
                 status.Text = Last.FileTotal.ToString("#,0", CultureInfo.InvariantCulture) + (Last.FileTotal == 1 ? " match" : " matches") + " in " + Last.FileMs.ToString(Last.FileMs < 10 ? "0.0" : "0", CultureInfo.InvariantCulture) + " ms   ·   " + st[1];
         }
     }

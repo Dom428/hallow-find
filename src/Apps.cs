@@ -47,8 +47,14 @@ namespace HallowFind
             }
             if (!all)
             {
-                if (terms.Count != 1 || whole.Length < 2 || Initials(name).IndexOf(whole, StringComparison.Ordinal) != 0) return int.MinValue;
-                score = 260;
+                if (terms.Count == 1 && whole.Length >= 2 && Initials(name).IndexOf(whole, StringComparison.Ordinal) == 0) score = 260;
+                else
+                {
+                    // typo-tolerant: every word close to a word of the name ("notpad", "fierfox", "visul studio")
+                    int fz = Fuzzy(name, terms);
+                    if (fz < 0) return int.MinValue;
+                    score = 150 - 45 * fz;
+                }
             }
             if (name == whole) score += 600;
             score -= Math.Min(40, name.Length - whole.Length);
@@ -61,6 +67,47 @@ namespace HallowFind
             }
             if (name.StartsWith("uninstall")) score -= 200;
             return score;
+        }
+        // total edits needed to match every word against a word of the name (or its start), -1 = too far. Words shorter than 3
+        // letters must appear as they are; up to 1 edit for 3-5 letters, 2 for longer ones (a swap of two letters is one edit).
+        public static int Fuzzy(string name, IList<string> terms)
+        {
+            var words = name.Split(new[] { ' ', '-', '.', '_', '(', ')', '[', ']', ',', '+' }, StringSplitOptions.RemoveEmptyEntries);
+            int total = 0;
+            foreach (var t in terms)
+            {
+                if (name.IndexOf(t, StringComparison.Ordinal) >= 0) continue;
+                if (t.Length < 3) return -1;
+                int allow = t.Length <= 5 ? 1 : 2, best = int.MaxValue;
+                foreach (var w in words)
+                {
+                    best = Math.Min(best, Osa(t, w));
+                    if (w.Length > t.Length) best = Math.Min(best, Osa(t, w.Substring(0, t.Length)));
+                    if (best == 0) break;
+                }
+                best = Math.Min(best, Osa(t, name.Replace(" ", "")));   // words run together ("visualstudio")
+                if (best > allow) return -1;
+                total += best;
+            }
+            return total;
+        }
+        // optimal string alignment distance (Levenshtein + adjacent swaps); 99 when the lengths are too far apart to matter
+        public static int Osa(string a, string b)
+        {
+            int n = a.Length, m = b.Length;
+            if (Math.Abs(n - m) > 2) return 99;
+            var d = new int[n + 1, m + 1];
+            for (int i = 0; i <= n; i++) d[i, 0] = i;
+            for (int j = 0; j <= m; j++) d[0, j] = j;
+            for (int i = 1; i <= n; i++)
+                for (int j = 1; j <= m; j++)
+                {
+                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                    int v = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + cost);
+                    if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) v = Math.Min(v, d[i - 2, j - 2] + 1);
+                    d[i, j] = v;
+                }
+            return d[n, m];
         }
         public static string Initials(string name)
         {
@@ -247,6 +294,20 @@ namespace HallowFind
             catch { }
             finally { if (hb != IntPtr.Zero) DeleteObject(hb); if (o != null) Marshal.ReleaseComObject(o); }
             icons["i|" + parsing] = img; return img;
+        }
+        // the preview pane: Windows' own thumbnail of a file (images, videos, documents with a thumbnail handler), or null.
+        // Never on the UI thread (it can take a moment) - Preview calls it from its worker.
+        public static ImageSource Thumbnail(string path, int size)
+        {
+            object o = null; IntPtr hb = IntPtr.Zero;
+            try
+            {
+                SHCreateItemFromParsingName(path, IntPtr.Zero, IID_Image, out o);
+                if (((IShellItemImageFactory)o).GetImage(new SIZE { cx = size, cy = size }, 0x8, out hb) == 0 && hb != IntPtr.Zero) return FromHBitmap(hb);   // SIIGBF_THUMBNAILONLY
+            }
+            catch { }
+            finally { if (hb != IntPtr.Zero) DeleteObject(hb); if (o != null) Marshal.ReleaseComObject(o); }
+            return null;
         }
         static ImageSource FromHBitmap(IntPtr hb)
         {

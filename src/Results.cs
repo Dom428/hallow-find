@@ -38,7 +38,10 @@ namespace HallowFind
         public Dictionary<string, int> GroupTotals = new Dictionary<string, int>();
         public int FileTotal; public double FileMs; public bool FileRefined;
         public List<string> Problems = new List<string>();
-        public string Mode = "all";   // all | calc | hallow | web | empty
+        public List<string> Notes = new List<string>();      // not problems, just worth saying (a regex search that hit its time limit)
+        public string Mode = "all";   // all | calc | hallow | web | empty | scoped
+        public string Scope;          // --in <folder>: the folder searched (shown as a chip; null = everywhere)
+        public bool ScopeMissing;     // that folder isn't in the index
     }
 
     public interface ILauncher
@@ -46,6 +49,11 @@ namespace HallowFind
         string Open(string target);         // null = ok, else what went wrong
         string ShowInFolder(string path);
         string CopyText(string text);
+        string CopyFile(string path);       // the file itself, as Explorer's Ctrl+C does
+        string Properties(string path);     // Windows' Properties window
+        string OpenWith(string path);       // Windows' "Open with" dialog
+        string Recycle(string path);        // to the Recycle Bin (the search bar asks first)
+        string Run(string exe, string args); // another program (Hallow Files)
     }
     public class RealLauncher : ILauncher
     {
@@ -70,14 +78,28 @@ namespace HallowFind
             for (int i = 0; i < 5; i++) { try { System.Windows.Clipboard.SetText(text); return null; } catch { System.Threading.Thread.Sleep(40); } }
             return "The clipboard is busy - try again.";
         }
+        public string CopyFile(string path) { return FileOps.CopyFile(path); }
+        public string Properties(string path) { return FileOps.Properties(path); }
+        public string OpenWith(string path) { return FileOps.OpenWith(path); }
+        public string Recycle(string path) { return FileOps.DeleteOnSta(path, true); }
+        public string Run(string exe, string args)
+        {
+            try { Process.Start(new ProcessStartInfo(exe, args ?? "") { UseShellExecute = false }); return null; }
+            catch (Exception e) { return e.Message; }
+        }
     }
-    // test mode and tests: nothing is launched, every request is written down
+    // test mode and tests: nothing is launched or deleted, every request is written down
     public class RecordingLauncher : ILauncher
     {
         public readonly List<string> Log = new List<string>();
         public string Open(string target) { lock (Log) Log.Add("open " + target); return null; }
         public string ShowInFolder(string path) { lock (Log) Log.Add("folder " + path); return null; }
         public string CopyText(string text) { lock (Log) Log.Add("copy " + text); return null; }
+        public string CopyFile(string path) { lock (Log) Log.Add("copyfile " + path); return null; }
+        public string Properties(string path) { lock (Log) Log.Add("properties " + path); return null; }
+        public string OpenWith(string path) { lock (Log) Log.Add("openwith " + path); return null; }
+        public string Recycle(string path) { lock (Log) Log.Add("recycle " + path); return null; }
+        public string Run(string exe, string args) { lock (Log) Log.Add("run " + exe + " " + args); return null; }
     }
 
     public class Searcher
@@ -91,9 +113,27 @@ namespace HallowFind
         readonly SearchCache cache = new SearchCache();
         readonly object gate = new object();
 
-        public SearchResults Run(string text)
+        public SearchResults Run(string text) { return Run(text, null); }
+        // scope = a folder (--in / open-in): only files and folders under it, nothing else (no apps, sums, web ...)
+        public SearchResults Run(string text, string scope)
         {
-            lock (gate) return RunLocked(text ?? "");
+            lock (gate) return string.IsNullOrEmpty(scope) ? RunLocked(text ?? "") : RunScoped(text ?? "", scope);
+        }
+        SearchResults RunScoped(string text, string scope)
+        {
+            var r = new SearchResults { Text = text, Mode = "scoped", Scope = scope };
+            var now = Now(); int nowMin = Native.Minutes(now.ToUniversalTime());
+            var q = FileQuery.Parse(text.Trim(), now); q.Scope = scope;
+            r.Problems.AddRange(q.Problems);
+            var ix = Index();
+            if (ix == null) return r;
+            var hits = FileSearch.Run(ix, q, MaxFiles * 2, nowMin, cache);
+            r.ScopeMissing = hits.ScopeMissing;
+            if (hits.RegexStopped) r.Notes.Add(FileSearch.RegexStoppedNote);
+            r.FileTotal = hits.Total; r.FileMs = hits.Ms; r.FileRefined = hits.Refined;
+            foreach (var h in hits.Top) r.Items.Add(FileResult(h, q.Terms, nowMin));
+            if (hits.Total > 0) r.GroupTotals[Groups.Files] = hits.Total;
+            return r;
         }
         SearchResults RunLocked(string text)
         {
@@ -144,6 +184,7 @@ namespace HallowFind
                 if (ix != null && !q.IsEmpty)
                 {
                     var hits = FileSearch.Run(ix, q, MaxFiles, nowMin, cache);
+                    if (hits.RegexStopped) r.Notes.Add(FileSearch.RegexStoppedNote);
                     r.FileTotal = hits.Total; r.FileMs = hits.Ms; r.FileRefined = hits.Refined;
                     foreach (var h in hits.Top) r.Items.Add(FileResult(h, q.Terms, nowMin));
                     if (hits.Total > 0) r.GroupTotals[Groups.Files] = hits.Total;

@@ -5,19 +5,19 @@
 | Version | What it added |
 |---|---|
 | **1.0** | Search bar on Alt+Space (Ctrl+Alt+Space when Alt+Space is taken; Win+ refused), centred on the mouse's monitor, keyboard first, groups Apps / Files & folders / Settings / Hallow / Calculator / Web. File index without admin or driver: background-mode `FindFirstFileEx` walk of every fixed drive, compact parallel arrays, `index.bin` for instant starts, `FileSystemWatcher` per drive split per top-level folder (overflow -> list that folder again), Rebuild, pause while gaming, default + user excludes, other profiles left out. Search: all words, quotes, -word, path words, ext / size / modified / folder / file / in / path filters, ranking (exact, prefix, recent, depth, noisy places), refine-while-typing. Apps (AppsFolder + Start menu, recent boost), calculator + units, web engines, 71 Windows settings pages, Hallow commands from the running apps' menus. Family: pipe (no search over it), status.json counts only, Hub's one icon, theme.json, crash reports, updater, `--snap`, `--time-walk` |
+| **1.1** | Folder-scoped search: `--in "<folder>" [text]` and `open-in <folder>` on the pipe (for Hallow Files; still no path ever comes back). Removable drives opt-in per drive (by volume serial; indexed while plugged in, watched while present, dropped when pulled out) and network shares you add (refreshed every 30 min on the side and swapped in; watched only when the server supports it). `regex:` with a per-name timeout and a whole-search budget. Typo-tolerant app matching. Preview pane (Ctrl+P, off by default): shell thumbnails off the UI thread, first lines of text files, size / dates. Result actions: Ctrl+C copy file, Alt+Enter Properties, Delete -> Recycle Bin via `IFileOperation` (asks first), Open with..., Open in Hallow Files, right-click menu. Memory 79.8 -> 49.9 bytes per entry (one folded byte pool + case bits; wide names kept aside); `path:` / `in:` by a one-pass KMP over the folder tree instead of a folder-path cache (first query ~100 ms -> ~10-25 ms). `index.bin` format unchanged |
 
 ## Ideas
 
 | Idea | Notes |
 |---|---|
 | Admin "fast mode" (opt-in) | A tiny elevated helper that reads the MFT / USN journal for a seconds-long first index and exact catch-up after a restart - only if the user asks, and only that helper elevated |
-| Catch-up without a full walk | Compare folder last-write times with index.bin and list only folders that changed (NTFS updates a folder's time when its entries change) |
-| Regex and wildcards | `regex:` and `?` / `*` inside words, on the folded pool |
-| Smaller index | Names in a byte pool when they're Latin-1, folded pool built on demand - roughly half the memory |
+| Catch-up without a full walk | Compare folder last-write times with index.bin and list only folders that changed (NTFS updates a folder's time when its entries change) - also the cheap way to refresh network shares |
+| Wildcards inside words | `?` / `*` inside a word (`rep*rt`) matched on the folded pool without building strings (today `*` is dropped and `regex:` covers the rest) |
+| Faster regex | Pull the literal parts out of the pattern and pre-filter on the folded pool before building name strings |
 | Folder sizes | Sum file sizes up the parent links after a walk (Everything-style), shown on folder rows and for `size:` on folders |
 | Recently opened files | Boost files opened from Find (kept in a local list, off by default) |
-| Preview pane | Shift+Space: a quick look at the selected file (image, text, PDF first page) |
-| More result actions | Right-click / Alt+Enter: copy path, open with, properties, open in terminal |
-| Removable / network drives | Opt-in per drive, walked on demand, never watched while unplugged |
+| More result actions | Open in Terminal, Rename (F2) through `IFileOperation`, several selected results at once |
+| Preview: more kinds | First page of documents through the shell's preview handlers; audio / video length |
 | Per-monitor DPI | WPF per-monitor DPI needs an app manifest next to the exe |
-| Hub / Setup / Remote integration | See README "What Hub, Setup and Remote need to add later" |
+| Hub / Setup / Remote / Files integration | See README "What Hub, Setup and Remote need to add later" (Files: switch "Open in Hallow Find" to `open-in`) |
