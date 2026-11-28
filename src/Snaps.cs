@@ -28,6 +28,9 @@ namespace HallowFind
                 shot("content: invoice total", "content");
                 shot("budget", "pinned");
                 shot("back", "results");
+                p.HoverRow(3); Snap.Save(p, Path.Combine(dir, "popup-results-hover-" + look + ".png"), p.Width, 0);
+                // 1.3: the filter pills (Documents + This week on, made with the pills themselves)
+                p.Text = "invoice"; p.ToggleFilter(SearchPopup.Filters[2]); p.ToggleFilter(SearchPopup.Filters[6]); p.Run(); Snap.Save(p, Path.Combine(dir, "popup-pills-" + look + ".png"), p.Width, 0);
                 shot("2 * (3 + 4)^2 / 7", "calculator");
                 shot("10 km to mi", "units");
                 shot(">", "hallow");
@@ -53,6 +56,9 @@ namespace HallowFind
                     mw.Go(page);
                     Snap.Save(mw, Path.Combine(dir, "main-" + page + "-" + look + ".png"), 900, 0);
                 }
+                // 1.3: the narrowest the window goes
+                mw.Go("index"); Snap.Save(mw, Path.Combine(dir, "main-narrow-" + look + ".png"), mw.MinWidth, 760);
+                mw.Go("settings"); Snap.Save(mw, Path.Combine(dir, "main-settings-narrow-" + look + ".png"), mw.MinWidth, 760);
                 c.Index.SnapWalking(false, 118402, 190000, "C:");
                 mw.Go("index");
                 Snap.Save(mw, Path.Combine(dir, "main-index-progress-" + look + ".png"), 900, 0);

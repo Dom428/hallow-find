@@ -11,6 +11,7 @@ using System.Linq;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -43,6 +44,7 @@ namespace HallowFind
         readonly TextBox box = new TextBox();
         readonly TextBlock placeholder = new TextBlock(), status = new TextBlock(), problems = new TextBlock();
         readonly StackPanel list = new StackPanel();
+        readonly WrapPanel pills = new WrapPanel();
         readonly ScrollViewer sv = new ScrollViewer();
         readonly Border statusIconHost = new Border(), scopeChip = new Border(), previewHost = new Border();
         readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -86,15 +88,17 @@ namespace HallowFind
 
         FrameworkElement Build()
         {
-            var card = new Border { Background = Ui.Res("Bg"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Margin = new Thickness(Pad),
-                Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 4, Opacity = Look.IsLight ? 0.18 : 0.5, Color = Colors.Black } };
+            // 1.3 (the Hallow Hub 2.28 look): one calm card - a hairline edge, a soft shadow, no lines inside; the box, the filters as
+            // quiet pills, the results, a slim footer on the panel colour
+            var card = new Border { Background = Ui.Res("Bg"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Margin = new Thickness(Pad),
+                Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 3, Opacity = Look.IsLight ? 0.14 : 0.45, Color = Colors.Black } };
             var g = new Grid();
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             // the box (with the scope chip in front of it)
-            var top = new Grid { Margin = new Thickness(18, 14, 18, 12) };
+            var top = new Grid { Margin = new Thickness(20, 14, 18, 6) };
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); top.ColumnDefinitions.Add(new ColumnDefinition());
-            var mag = Icons.Make("magnifying-glass", 19, Accent.Brush); mag.VerticalAlignment = VerticalAlignment.Center; mag.HorizontalAlignment = HorizontalAlignment.Left; top.Children.Add(mag);
+            var mag = Icons.Make("magnifying-glass", 18, Ui.Res("Muted")); mag.VerticalAlignment = VerticalAlignment.Center; mag.HorizontalAlignment = HorizontalAlignment.Left; top.Children.Add(mag);
             var scp = scopeChip.Parent as Panel; if (scp != null) scp.Children.Remove(scopeChip);
             Grid.SetColumn(scopeChip, 1); top.Children.Add(scopeChip); FillScopeChip();
             var field = new Grid(); Grid.SetColumn(field, 2); top.Children.Add(field);
@@ -107,7 +111,18 @@ namespace HallowFind
             var pp = placeholder.Parent as Panel; if (pp != null) pp.Children.Remove(placeholder);
             field.Children.Add(placeholder); field.Children.Add(box);
             g.Children.Add(top);
-            var line = new Border { Height = 1, Background = Ui.Res("Line") }; Grid.SetRow(line, 1); g.Children.Add(line);
+            // the filters, as quiet pills (they add or remove the same filter words you can type)
+            var pp2 = pills.Parent as Panel; if (pp2 != null) pp2.Children.Remove(pills);
+            pills.Children.Clear(); pills.Margin = new Thickness(14, 0, 14, 6);
+            foreach (var f in Filters)
+            {
+                var def = f;
+                var t = new ToggleButton { Content = def[0], Style = Ui.St("Pill"), Margin = new Thickness(0, 0, 4, 0), Tag = def[1], ToolTip = def[1] };
+                t.Click += (s, e) => { ToggleFilter(def); box.Focus(); };
+                pills.Children.Add(t);
+            }
+            Grid.SetRow(pills, 1); g.Children.Add(pills);
+            SyncPills();
             // results (and the preview pane beside them)
             var lp = list.Parent as ContentControl; if (lp != null) lp.Content = null;
             var sp = sv.Parent as Panel; if (sp != null) sp.Children.Remove(sv);
@@ -117,14 +132,14 @@ namespace HallowFind
             mid.ColumnDefinitions.Add(new ColumnDefinition()); mid.ColumnDefinitions.Add(new ColumnDefinition { Width = previewOn ? new GridLength(PreviewW) : new GridLength(0) });
             mid.Children.Add(sv);
             var php = previewHost.Parent as Panel; if (php != null) php.Children.Remove(previewHost);
-            previewHost.BorderBrush = Ui.Res("Line"); previewHost.BorderThickness = new Thickness(1, 0, 0, 0); previewHost.Padding = new Thickness(14, 12, 14, 12);
+            previewHost.Background = Ui.Res("Panel"); previewHost.CornerRadius = new CornerRadius(8); previewHost.Margin = new Thickness(0, 6, 10, 8); previewHost.Padding = new Thickness(14, 12, 14, 12);
             previewHost.Visibility = previewOn ? Visibility.Visible : Visibility.Collapsed; previewHost.MinHeight = previewOn ? 300 : 0;
             Grid.SetColumn(previewHost, 1); mid.Children.Add(previewHost);
             Grid.SetRow(mid, 2); g.Children.Add(mid);
             // footer
-            var foot = new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(0, 0, 13, 13), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(16, 7, 16, 8) };
+            var foot = new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(0, 0, 9, 9), Padding = new Thickness(18, 7, 18, 8) };
             var fd = new DockPanel { LastChildFill = true };
-            var keys = new TextBlock { Text = "↑↓ move   Tab group   Enter open   Ctrl+Enter folder   Ctrl+P preview", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            var keys = new TextBlock { Text = "↑↓ move  ·  Tab group  ·  Ctrl+Enter folder  ·  Ctrl+P preview", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
             DockPanel.SetDock(keys, Dock.Right); fd.Children.Add(keys);
             var stp = status.Parent as Panel; if (stp != null) stp.Children.Remove(status);
             var sip = statusIconHost.Parent as Panel; if (sip != null) sip.Children.Remove(statusIconHost);
@@ -155,10 +170,10 @@ namespace HallowFind
             placeholder.Text = scope == null ? "Search apps, files, settings - or type a sum" : "Search in this folder";
             if (scope == null) { scopeChip.Child = null; scopeChip.Visibility = Visibility.Collapsed; return; }
             scopeChip.Visibility = Visibility.Visible;
-            scopeChip.Background = Pal.Tint(60, "#F2C14E"); scopeChip.BorderBrush = Accent.Brush; scopeChip.BorderThickness = new Thickness(1); scopeChip.CornerRadius = new CornerRadius(7);
-            scopeChip.Padding = new Thickness(8, 3, 4, 3); scopeChip.Margin = new Thickness(0, 0, 10, 0); scopeChip.VerticalAlignment = VerticalAlignment.Center;
+            scopeChip.Background = Ui.Res("PanelHi"); scopeChip.BorderThickness = new Thickness(0); scopeChip.CornerRadius = new CornerRadius(8);   // 1.3: quiet
+            scopeChip.Padding = new Thickness(9, 4, 4, 4); scopeChip.Margin = new Thickness(0, 0, 10, 0); scopeChip.VerticalAlignment = VerticalAlignment.Center;
             var spn = new StackPanel { Orientation = Orientation.Horizontal };
-            var ic = Icons.Make("folder", 13, Accent.Brush); ic.VerticalAlignment = VerticalAlignment.Center; ic.Margin = new Thickness(0, 0, 6, 0); spn.Children.Add(ic);
+            var ic = Icons.Make("folder", 13, Ui.Res("Muted")); ic.VerticalAlignment = VerticalAlignment.Center; ic.Margin = new Thickness(0, 0, 6, 0); spn.Children.Add(ic);
             var name = System.IO.Path.GetFileName(scope); if (string.IsNullOrEmpty(name)) name = scope;
             spn.Children.Add(new TextBlock { Text = "in " + (name.Length > 28 ? name.Substring(0, 27) + "…" : name), FontSize = 13, Foreground = Ui.Res("Text"), VerticalAlignment = VerticalAlignment.Center, ToolTip = scope });
             var x = new Border { Background = Brushes.Transparent, Padding = new Thickness(6, 0, 4, 0), Cursor = Cursors.Hand, ToolTip = "Search everywhere (Backspace)", Child = Icons.Make("xmark", 10, Ui.Res("Muted")) };
@@ -219,7 +234,7 @@ namespace HallowFind
         }
         public void Apply(SearchResults r)
         {
-            Last = r; items = r.Items; rows.Clear(); list.Children.Clear();
+            Last = r; items = r.Items; rows.Clear(); list.Children.Clear(); hover = -1;
             sel = items.Count > 0 ? 0 : -1;
 
             string group = null;
@@ -247,7 +262,41 @@ namespace HallowFind
             problems.Visibility = notes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             Select(sel);
             sv.ScrollToTop();
+            SyncPills();
             UpdateStatus();
+        }
+
+        // ---- 1.3: the filter pills - each one adds (or takes out) a filter you could also type; one per kind at a time
+        public static readonly string[][] Filters = {
+            new[] { "Folders", "folder:", "kind" }, new[] { "Files", "file:", "kind" },
+            new[] { "Documents", "ext:pdf;doc;docx;odt;rtf;txt;md;xls;xlsx;ppt;pptx", "ext" }, new[] { "Pictures", "ext:jpg;jpeg;png;gif;webp;heic;bmp;svg", "ext" }, new[] { "Videos", "ext:mp4;mkv;mov;avi;webm", "ext" },
+            new[] { "Today", "dm:today", "date" }, new[] { "This week", "dm:week", "date" }, new[] { "Over 100 MB", "size:>100mb", "size" } };
+        static readonly Dictionary<string, string> FilterKinds = new Dictionary<string, string> {
+            { "kind", "(?:folders?|dir|files?):" }, { "ext", "(?:ext:\\S+|\\*\\.\\S+)" }, { "date", "(?:dm|modified|date):\\S+" }, { "size", "size:\\S+" } };
+        static System.Text.RegularExpressions.Regex Whole(string inner) { return new System.Text.RegularExpressions.Regex("(?<=^|\\s)" + inner + "(?=\\s|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant); }
+        public static bool FilterOn(string text, string[] f)
+        {
+            var aliases = f[1] == "folder:" ? "(?:folders?|dir):" : f[1] == "file:" ? "files?:" : System.Text.RegularExpressions.Regex.Escape(f[1]);
+            return Whole(aliases).IsMatch(text ?? "");
+        }
+        // the text with this pill's filter on or off (the other filters of its kind go; the filter goes in front, your words stay last)
+        public static string WithFilter(string text, string[] f, bool on)
+        {
+            var rest = Whole(FilterKinds[f[2]]).Replace(text ?? "", "");
+            rest = System.Text.RegularExpressions.Regex.Replace(rest, "\\s{2,}", " ").Trim();
+            if (!on) return rest.Length == 0 ? "" : rest + " ";
+            return f[1] + " " + (rest.Length == 0 ? "" : rest + " ");
+        }
+        public void ToggleFilter(string[] f) { Text = WithFilter(box.Text, f, !FilterOn(box.Text, f)); }
+        void SyncPills()
+        {
+            var mode = Last == null ? "empty" : Last.Mode;
+            pills.Visibility = mode == "all" || mode == "empty" || mode == "scoped" ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var t in pills.Children.OfType<ToggleButton>())
+            {
+                var f = Filters.FirstOrDefault(x => x[1] == (string)t.Tag);
+                t.IsChecked = f != null && FilterOn(box.Text, f);
+            }
         }
         void Tips()
         {
@@ -273,48 +322,79 @@ namespace HallowFind
         }
         FrameworkElement Header(string name, string count, bool first)
         {
-            var d = new DockPanel { Margin = new Thickness(10, first ? 4 : 10, 10, 3) };
-            if (count != null) { var c = new TextBlock { Text = count, FontSize = 10.5, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(c, Dock.Right); d.Children.Add(c); }
-            d.Children.Add(new TextBlock { Text = name.ToUpperInvariant(), FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Pal.B("#A98BE0") });
+            var d = new DockPanel { Margin = new Thickness(10, first ? 6 : 14, 10, 4) };
+            if (count != null) { var c = new TextBlock { Text = count, FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(c, Dock.Right); d.Children.Add(c); }
+            d.Children.Add(new TextBlock { Text = name.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Muted") });
             return d;
         }
+        // 1.3: a calm row - icon, name, a muted second line; the row's actions show under the mouse and on the selected row
         Border Row(Result it, int index)
         {
-            var b = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 12, 6), Margin = new Thickness(0, 1, 0, 1), Background = Brushes.Transparent, BorderThickness = new Thickness(3, 0, 0, 0), BorderBrush = Brushes.Transparent, Cursor = Cursors.Hand };
+            var b = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 6, 6), Margin = new Thickness(0, 1, 0, 1), MinHeight = 48, Background = Brushes.Transparent, Cursor = Cursors.Hand };
             var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) }); g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) }); g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             FrameworkElement icon = null;
             var img = IconFor == null ? null : IconFor(it);
             if (img != null) icon = new Image { Source = img, Width = 24, Height = 24, Stretch = Stretch.Uniform };
-            else icon = Icons.Make(Icons.Has(it.Fa) ? it.Fa : "file", 17, it.Group == Groups.Files && it.IsDir ? Accent.Brush : (Brush)Ui.Res("Muted"));
+            else icon = Icons.Make(Icons.Has(it.Fa) ? it.Fa : "file", 16, Ui.Res("Muted"));
             icon.HorizontalAlignment = HorizontalAlignment.Left; icon.VerticalAlignment = VerticalAlignment.Center; icon.Margin = new Thickness(2, 0, 0, 0);
             g.Children.Add(icon);
             var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(texts, 1);
-            var title = new TextBlock { FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Ui.Res("Text") };
+            var title = new TextBlock { FontSize = 13.5, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Ui.Res("Text") };
             Highlight(title, it.Title, it.Highlight);
             texts.Children.Add(title);
             if (!string.IsNullOrEmpty(it.Sub)) texts.Children.Add(new TextBlock { Text = it.Sub, FontSize = 11.5, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
             g.Children.Add(texts);
-            var hint = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), Visibility = Visibility.Hidden, Tag = "hint" };
-            if (it.Path != null && it.Group != Groups.Web && !previewOn) hint.Children.Add(KeyChip("Ctrl+Enter", "folder"));
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden, Tag = "acts" };
+            Action<string, string, Action> act = (ic, tip, a) => { var btn = Ui.GhostIcon(ic, tip, () => { Select(index); a(); }); btn.Margin = new Thickness(1, 0, 1, 0); acts.Children.Add(btn); };
+            if (it.Path != null && it.Group != Groups.Web) act("folder-open", "Open the folder it's in (Ctrl+Enter)", () => Go(true));
+            if (it.Path != null && CopyPath != null) act("copy", "Copy the path (Ctrl+Shift+C)", () => { if (CopyPath(it) == null) HideNow(); });
+            if (TogglePin != null && History.PinFor(it, 0) != null) act("thumbtack", IsPinned(it) ? "Unpin (Ctrl+Shift+P)" : "Pin to the top (Ctrl+Shift+P)", () => Pin());
+            act("ellipsis", "More (right-click)", () => OpenMenu(b));
+            right.Children.Add(acts);
+            var hint = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Tag = "hint" };
             hint.Children.Add(KeyChip("Enter", it.Hint.ToLowerInvariant()));
-            Grid.SetColumn(hint, 2); g.Children.Add(hint);
+            right.Children.Add(hint);
+            Grid.SetColumn(right, 2); g.Children.Add(right);
             b.Child = g;
-            b.MouseEnter += (s, e) => { if (sel != index) b.Background = Pal.Tint(90, "#2E2639"); };
-            b.MouseLeave += (s, e) => { if (sel != index) b.Background = Brushes.Transparent; };
-            b.MouseLeftButtonUp += (s, e) => { Select(index); Go((Keyboard.Modifiers & ModifierKeys.Control) != 0); };
+            b.MouseEnter += (s, e) => Paint(index);
+            b.MouseLeave += (s, e) => Paint(index);
+            b.MouseLeftButtonUp += (s, e) => { if (InButton(e.OriginalSource as DependencyObject, b)) return; Select(index); Go((Keyboard.Modifiers & ModifierKeys.Control) != 0); };
             b.MouseRightButtonUp += (s, e) => { Select(index); OpenMenu(b); e.Handled = true; };
             return b;
         }
+        static bool InButton(DependencyObject d, DependencyObject stop)
+        {
+            while (d != null && d != stop) { if (d is System.Windows.Controls.Primitives.ButtonBase) return true; d = d is Visual || d is System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d); }
+            return false;
+        }
+        // one row's look: selected = the lighter surface and the Enter hint; under the mouse = a lighter veil; both show the actions
+        int hover = -1;
+        void Paint(int k)
+        {
+            if (k < 0 || k >= rows.Count) return;
+            var b = rows[k]; bool on = k == sel, over = b.IsMouseOver || k == hover;
+            b.Background = on ? Ui.Res("PanelHi") : over ? Pal.Tint(Look.IsLight ? (byte)150 : (byte)110, "#2E2639") : Brushes.Transparent;
+            var g = b.Child as Grid; if (g == null) return;
+            foreach (var sp in g.Children.OfType<StackPanel>())
+                foreach (var c in sp.Children.OfType<FrameworkElement>())
+                {
+                    if ((c.Tag as string) == "acts") c.Visibility = on || over ? Visibility.Visible : Visibility.Hidden;
+                    if ((c.Tag as string) == "hint") c.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                }
+        }
+        // --snap: the actions a row shows under the mouse
+        public void HoverRow(int i) { var was = hover; hover = i; Paint(was); Paint(i); }
         static FrameworkElement KeyChip(string key, string what)
         {
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 0, 0) };
-            sp.Children.Add(new Border { Background = Pal.B("#2A2333"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 0, 5, 1),
-                Child = new TextBlock { Text = key, FontSize = 10.5, Foreground = Ui.Res("Text") } });
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 6, 0) };
+            sp.Children.Add(new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 1, 6, 2),
+                Child = new TextBlock { Text = key, FontSize = 10.5, Foreground = Ui.Res("Muted") } });
             sp.Children.Add(new TextBlock { Text = what, FontSize = 11, Foreground = Ui.Res("Muted"), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
             return sp;
         }
-        // the words you typed in bold accent
+        // the words you typed in semibold (1.3: in the text colour - the accent stays for the one main action)
         static void Highlight(TextBlock tb, string text, List<string> words)
         {
             tb.Inlines.Clear(); text = text ?? "";
@@ -325,7 +405,7 @@ namespace HallowFind
             {
                 int j = i; while (j < text.Length && marks[j] == marks[i]) j++;
                 var run = new Run(text.Substring(i, j - i));
-                if (marks[i]) { run.FontWeight = FontWeights.SemiBold; run.Foreground = Accent.Brush; }
+                if (marks[i]) run.FontWeight = FontWeights.Bold;
                 tb.Inlines.Add(run); i = j;
             }
         }
@@ -333,15 +413,8 @@ namespace HallowFind
         {
             if (rows.Count == 0) { sel = -1; RequestPreview(); return; }
             i = Math.Max(0, Math.Min(rows.Count - 1, i));
-            for (int k = 0; k < rows.Count; k++)
-            {
-                bool on = k == i; var b = rows[k];
-                b.Background = on ? Pal.B("#2E2639") : Brushes.Transparent;
-                b.BorderBrush = on ? Accent.Brush : Brushes.Transparent;
-                var g = b.Child as Grid; if (g == null) continue;
-                foreach (var c in g.Children.OfType<FrameworkElement>()) if ((c.Tag as string) == "hint") c.Visibility = on ? Visibility.Visible : Visibility.Hidden;
-            }
             sel = i;
+            for (int k = 0; k < rows.Count; k++) Paint(k);
             if (!Snap.On) rows[i].BringIntoView();
             RequestPreview();
         }
@@ -516,7 +589,7 @@ namespace HallowFind
             }
             else
             {
-                var ic = Icons.Make(Icons.Has(r.Fa) ? r.Fa : "file", 40, r.IsDir ? Accent.Brush : (Brush)Ui.Res("Muted")); ic.HorizontalAlignment = HorizontalAlignment.Left; ic.Margin = new Thickness(0, 4, 0, 14); sp.Children.Add(ic);
+                var ic = Icons.Make(Icons.Has(r.Fa) ? r.Fa : "file", 40, Ui.Res("Muted")); ic.HorizontalAlignment = HorizontalAlignment.Left; ic.Margin = new Thickness(0, 4, 0, 14); sp.Children.Add(ic);
             }
             sp.Children.Add(new TextBlock { Text = r.Title, FontSize = 14, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
             var folder = System.IO.Path.GetDirectoryName(r.Path.TrimEnd('\\'));
@@ -548,7 +621,7 @@ namespace HallowFind
         {
             var tb = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5, Foreground = Ui.Res("Text"), TextWrapping = TextWrapping.Wrap, Text = lines == null || lines.Count == 0 ? "(empty)" : string.Join("\n", lines.Take(22)) };
             var sv = new ScrollViewer { Content = tb, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
-            return new Border { Background = Ui.Res("Panel"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 6, 4, 6), Margin = new Thickness(0, 0, 0, 10), MaxHeight = 260, Child = sv, Tag = "text-preview" };
+            return new Border { Background = Ui.Res("Bg"), CornerRadius = new CornerRadius(6), Padding = new Thickness(9, 7, 4, 7), Margin = new Thickness(0, 0, 0, 12), MaxHeight = 260, Child = sv, Tag = "text-preview" };
         }
         public void UpdateStatus()
         {

@@ -1,9 +1,14 @@
-HALLOW FIND 1.2 - instant search for Windows 11
+HALLOW FIND 1.3 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+NEW IN 1.3
+- A cleaner, calmer look matching Hallow Hub, in light and dark: quiet result rows whose actions (open the folder, copy the
+  path, pin, more) show under the mouse, the filters as quiet pills under the search box (Folders, Documents, Pictures, Today,
+  This week ...), text tabs and a slim status bar in the settings window. Same keys and settings as before.
 
 NEW IN 1.2
 - Search inside files: Settings > Inside files - turn it on, pick folders, then type  content: invoice 2025  in the search

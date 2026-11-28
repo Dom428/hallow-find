@@ -5,6 +5,17 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.3
+
+- **A cleaner, calmer look matching Hallow Hub 2.28 / 2.29**, in light and dark. The search bar: one quiet card without lines
+  inside, results as calm rows (the words you typed in bold, the selected row on a lighter surface) whose actions - **open the
+  folder, copy the path, pin, More** - show under the mouse and on the selected row, and the filters as **quiet pills** under the
+  box (Folders, Files, Documents, Pictures, Videos, Today, This week, Over 100 MB - each one adds or takes out the same filter you
+  can type, one per kind). The preview sits on a lighter panel. The settings window: **text tabs** (Index, Inside files, Settings,
+  Search tips) with the accent underline, **Open search** as the one accent button, cards without borders, quiet buttons, list
+  rows whose Remove shows under the mouse, slim scroll bars and a **slim status bar** with the index's progress. Notices are calm
+  too (the 1.2.1 fix stays). Nothing else changed: same keys, settings, pipe, `status.json` and tray.
+
 ## What's new in 1.2
 
 - **Search inside files** (opt-in, Settings > **Inside files**): pick folders and type **`content:` and the words** in the search bar

@@ -8,7 +8,7 @@ $fa = ('magnifying-glass folder folder-open folder-tree file file-lines file-zip
     'keyboard circle-half-stroke pause play eye-slash plus trash-can clock spinner arrow-up-right-from-square copy ban bluetooth-b display volume-high ' +
     'wifi windows shield-halved star filter lock terminal battery-half computer-mouse desktop moon user house gamepad layer-group list chevron-right ' +
     'floppy-disk rotate-left stopwatch clipboard network-wired print bell language clock-rotate-left user-shield puzzle-piece microphone camera ' +
-    'hand-pointer envelope calendar-days percent box-archive file-export circle-question') -split ' '
+    'hand-pointer envelope calendar-days percent box-archive file-export circle-question ellipsis thumbtack') -split ' '
 if (-not $From) { $From = Get-ChildItem (Join-Path $PSScriptRoot '..\..') -Directory -Filter 'Hallow*' | Where-Object { $_.Name -ne 'HallowFind' } | ForEach-Object { Join-Path $_.FullName 'src\Icons.g.cs' } | Where-Object { Test-Path $_ } }
 $have = @{}
 foreach ($f in $From) {

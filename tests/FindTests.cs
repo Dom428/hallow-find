@@ -843,6 +843,20 @@ namespace HallowFind.Tests
             Ok(rec.Log.Last() == "folder " + path, "Ctrl+Enter opens the containing folder");
             var texts = Texts(p.Content as DependencyObject);
             Ok(texts.Any(t => t.Contains("8 of ")) && texts.Contains("backup-2026-11-27.zip"), "rows and the \"8 of N\" count are drawn");
+            // 1.3: the filter pills write the same filters you can type; one per kind; the rows carry their actions
+            var docs = SearchPopup.Filters.First(f => f[0] == "Documents"); var pics = SearchPopup.Filters.First(f => f[0] == "Pictures"); var week = SearchPopup.Filters.First(f => f[0] == "This week");
+            Ok(SearchPopup.WithFilter("invoice", docs, true) == docs[1] + " invoice " && SearchPopup.WithFilter(docs[1] + " invoice", docs, false) == "invoice ", "pills: a filter goes in front of your words and comes out again");
+            Ok(SearchPopup.WithFilter("ext:pdf invoice", pics, true) == pics[1] + " invoice " && SearchPopup.WithFilter("dm:today report", week, true) == "dm:week report ", "pills: one filter per kind (Pictures replaces ext:pdf, This week replaces dm:today)");
+            Ok(SearchPopup.FilterOn("dirs folders: x", SearchPopup.Filters[0]) && !SearchPopup.FilterOn("folder:projects x", SearchPopup.Filters[0]) && !SearchPopup.FilterOn("myext:pdf", docs), "pills: on only for the whole filter word (folder:<text> is a different filter)");
+            p.Text = "invoice"; p.ToggleFilter(docs); p.Run();
+            var pillTexts = Texts(p.Content as DependencyObject);
+            Ok(p.Text.StartsWith("ext:pdf;") && p.Last.Items.Any(x => x.Group == Groups.Files) && p.Last.Items.Where(x => x.Group == Groups.Files).All(x => !x.IsDir) && pillTexts.Contains("Documents") && pillTexts.Contains("Over 100 MB"), "a pill click filters the search (" + p.Last.Items.Count(x => x.Group == Groups.Files) + " documents shown)");
+            p.ToggleFilter(docs); Ok(p.Text.Trim() == "invoice", "... and a second click takes the filter out");
+            p.Text = "back"; p.Run();
+            var acts = new List<string>(); Action<DependencyObject> walk = null;
+            walk = root => { foreach (var o in LogicalTreeHelper.GetChildren(root)) { var bt = o as System.Windows.Controls.Button; if (bt != null && bt.ToolTip is string) acts.Add((string)bt.ToolTip); var d = o as DependencyObject; if (d != null) walk(d); } };
+            walk(p.Content as DependencyObject);
+            Ok(acts.Contains("Open the folder it's in (Ctrl+Enter)") && acts.Contains("Copy the path (Ctrl+Shift+C)") && acts.Contains("Pin to the top (Ctrl+Shift+P)") && acts.Contains("More (right-click)"), "result rows: open folder, copy path, pin and more actions");
             p.Text = ""; p.Run();
             Ok(Texts(p.Content as DependencyObject).Contains("RECENT APPS") && Texts(p.Content as DependencyObject).Contains("PINNED"), "empty bar: pins and recent apps (1.2: the tips only show while the bar has little else)");
             // 1.1: scoped (--in) and the preview pane
@@ -864,7 +878,11 @@ namespace HallowFind.Tests
             Ok(pages["index"].Any(t => t.Contains(" files ")), "index page: the counts");
             Ok(pages["index"].Contains("C:\\Users\\Alex\\Videos\\Raw footage"), "index page: Don't index these folders");
             Ok(pages["settings"].Contains("SEARCH BAR") && pages["tips"].Contains("FILES"), "settings and tips pages fill");
+            Ok(new[] { "INDEX", "INSIDE FILES", "SETTINGS", "SEARCH TIPS", "Open search" }.All(t => pages["tips"].Contains(t)) && pages["tips"].Any(t => t != null && t.Contains(" indexed") || t != null && t.Contains("up to date")), "1.3: text tabs, Open search and the index status bar on every page");
             mw.CloseForReal();
+            // the 1.2.1 fix still holds in the 1.3 look: a second notice in a row reuses the text without a crash
+            var n = new Notice(); bool twice = true; try { n.SetMessage("check", "one"); n.SetMessage("copy", "two"); } catch { twice = false; }
+            Ok(twice && Texts(n.Content as DependencyObject).Contains("two"), "notice: a second message in a row works"); n.Close();
             c.Index.Dispose();
             Snap.On = false; FindSettings.Frozen = false;
         }
