@@ -185,6 +185,7 @@ namespace HallowFind
         {
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
             var ic = Icons.Make(icon ?? "check", 15, Accent.Brush); ic.Margin = new Thickness(0, 0, 10, 0); ic.VerticalAlignment = VerticalAlignment.Top;
+            var oldParent = text.Parent as Panel; if (oldParent != null) oldParent.Children.Remove(text);   // 1.2.1: the reused text must leave the previous notice first (the 2nd notice crashed Hallow Capture)
             sp.Children.Add(ic); sp.Children.Add(text); text.Text = msg; text.Foreground = Pal.B("#ECE8F4");
             Content = new Border { Background = Pal.Tint(240, "#1C1724"), BorderBrush = Accent.Brush, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 10, 16, 10), Child = sp };
         }
