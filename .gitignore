@@ -1,0 +1,5 @@
+# build output
+HallowFind.exe
+tests/FindTests.exe
+snaps/
+package/HallowFind.exe

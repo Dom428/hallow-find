@@ -1,0 +1,303 @@
+// Hallow Find - the settings window: Index (what's indexed, progress, Rebuild, drives, "Don't index these folders", options,
+// privacy), Settings (hotkey, web search, look, about) and Search tips.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace HallowFind
+{
+    public class MainWindow : Window
+    {
+        readonly Controller c;
+        public string Page = "index";
+        static readonly string[] Pages = { "index", "settings", "tips" };
+        static readonly string[] PageNames = { "Index", "Settings", "Search tips" };
+        ContentControl body; StackPanel nav;
+        TextBlock stateLine, countLine, memLine; Border progressFill, progressTrack; TextBox keyBox; TextBlock keyNote;
+        readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        bool closingForReal;
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+        public MainWindow(Controller controller)
+        {
+            c = controller;
+            Title = "Hallow Find"; Width = 900; Height = 760; MinWidth = 760; MinHeight = 520; WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Ui.Prepare(this);
+            Content = Build();
+            Closing += (s, e) => { if (!closingForReal && !Snap.On) { e.Cancel = true; Hide(); } };
+            tick.Tick += (s, e) => { if (IsVisible) RefreshValues(); };
+            IsVisibleChanged += (s, e) => { if (IsVisible) tick.Start(); else tick.Stop(); };
+        }
+        public void Rebuild() { Background = Ui.Res("Bg"); Foreground = Ui.Res("Text"); Content = Build(); Refresh(); }
+        public void CloseForReal() { closingForReal = true; tick.Stop(); Close(); }
+        public void Go(string page) { if (Pages.Contains(page)) Page = page; Refresh(); }
+
+        FrameworkElement Build()
+        {
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) }); g.ColumnDefinitions.Add(new ColumnDefinition());
+            var left = new Border { Background = Ui.Res("Panel"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(0, 0, 1, 0) };
+            nav = new StackPanel { Margin = new Thickness(14, 18, 14, 14) };
+            var title = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 0, 2) };
+            title.Children.Add(new TextBlock { Text = "HALLOW", FontSize = 19, FontWeight = FontWeights.Bold, Foreground = Accent.Brush });
+            title.Children.Add(new TextBlock { Text = " Find", FontSize = 19, FontWeight = FontWeights.SemiBold });
+            nav.Children.Add(title);
+            nav.Children.Add(new TextBlock { Text = "v" + Program.Version, FontSize = 11.5, Foreground = Ui.Res("Muted"), Margin = new Thickness(5, 0, 0, 18) });
+            for (int i = 0; i < Pages.Length; i++)
+            {
+                var id = Pages[i];
+                var b = new ToggleButton { Content = PageNames[i], Style = Ui.St("Chip"), HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(12, 8, 12, 8), Tag = id };
+                b.Click += (s, e) => { Page = id; Refresh(); };
+                nav.Children.Add(b);
+            }
+            var open = new Button { Content = "Open search", Style = Ui.St("Accent"), Margin = new Thickness(0, 14, 0, 0), Padding = new Thickness(12, 8, 12, 8), ToolTip = "The search bar (" + (string.IsNullOrEmpty(c.HotkeyActive) ? "no hotkey" : c.HotkeyActive) + ")" };
+            open.Click += (s, e) => c.ShowSearch();
+            nav.Children.Add(open);
+            left.Child = nav; g.Children.Add(left);
+            body = new ContentControl();
+            var sv = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            Grid.SetColumn(sv, 1); g.Children.Add(sv);
+            return g;
+        }
+
+        public void Refresh()
+        {
+            if (body == null) return;
+            if (IsVisible && Keyboard.FocusedElement is TextBox) { RefreshValues(); return; }
+            foreach (var b in nav.Children.OfType<ToggleButton>()) b.IsChecked = (string)b.Tag == Page;
+            stateLine = countLine = memLine = null; progressFill = progressTrack = null; keyBox = null; keyNote = null;
+            var sp = new StackPanel { Margin = new Thickness(26, 20, 26, 26) };
+            switch (Page)
+            {
+                case "settings": SettingsPage(sp); break;
+                case "tips": TipsPage(sp); break;
+                default: IndexPage(sp); break;
+            }
+            body.Content = sp;
+            RefreshValues();
+        }
+
+        static TextBlock H1(string text, string sub, StackPanel into)
+        {
+            into.Children.Add(new TextBlock { Text = text, FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 2) });
+            var s = Ui.Small(sub ?? ""); s.Margin = new Thickness(0, 0, 0, 14); s.FontSize = 12; into.Children.Add(s); return s;
+        }
+        static Border Note(string text, string icon, bool warn)
+        {
+            var b = new Border { Background = Pal.B("#1A1522"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 8, 0, 0) };
+            var d = new DockPanel();
+            var ic = Icons.Make(icon, 13, warn ? Pal.B("#FFB060") : Accent.Brush); ic.Margin = new Thickness(0, 1, 10, 0); ic.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(ic, Dock.Left); d.Children.Add(ic);
+            d.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11.5, Foreground = warn ? Pal.B("#FFB060") : Ui.Res("Muted") });
+            b.Child = d; return b;
+        }
+        static string N(long n) { return n.ToString("#,0", Inv); }
+
+        // ================================================================ index
+        void IndexPage(StackPanel sp)
+        {
+            H1("Index", "Every file and folder name on your drives, so search answers while you type. It stays on this PC.", sp);
+            var st = new StackPanel(); st.Children.Add(Ui.Label("STATUS"));
+            var big = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            countLine = new TextBlock { FontSize = 22, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 2) };
+            big.Children.Add(countLine); st.Children.Add(big);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+            stateLine = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, MaxWidth = 560 };
+            row.Children.Add(stateLine); st.Children.Add(row);
+            progressTrack = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Pal.B("#3A3248"), Margin = new Thickness(0, 6, 0, 6), HorizontalAlignment = HorizontalAlignment.Stretch };
+            progressFill = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
+            progressTrack.Child = progressFill; st.Children.Add(progressTrack);
+            memLine = Ui.Small(""); st.Children.Add(memLine);
+            var btns = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+            var rb = Ui.Btn("Rebuild index", "Walks every drive again from scratch (search keeps working meanwhile)", () => { c.Rebuild(); RefreshValues(); }); rb.Margin = new Thickness(0, 0, 8, 0); btns.Children.Add(rb);
+            btns.Children.Add(Ui.Btn("Open the index folder", "Where index.bin is kept (local only)", () => c.OpenFolder(Paths.IndexDir)));
+            st.Children.Add(btns);
+            sp.Children.Add(Ui.Card(st));
+
+            var dr = new StackPanel(); dr.Children.Add(Ui.Label(Paths.TestMode ? "FOLDERS (TEST MODE)" : "DRIVES"));
+            foreach (var d in c.DriveChoices())
+            {
+                var root = d.Key;
+                dr.Children.Add(Ui.Switch(d.Value, !c.S.SkipDrives.Contains(root, StringComparer.OrdinalIgnoreCase), on => { c.SetDrive(root, on); }));
+            }
+            dr.Children.Add(Ui.Small(Paths.TestMode ? "Test mode indexes only folders inside the test folder." : "Fixed drives only (no USB sticks, network shares or optical drives). Turning a drive on or off walks the drives again."));
+            sp.Children.Add(Ui.Card(dr));
+
+            var ex = new StackPanel(); ex.Children.Add(Ui.Label("DON'T INDEX THESE FOLDERS"));
+            if (c.S.Excludes.Count == 0) ex.Children.Add(Ui.Small("None yet. Folders you add here disappear from the index at once and are never walked."));
+            foreach (var p in c.S.Excludes.ToList())
+            {
+                var path = p; var line = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                var rm = Ui.IconBtn("Remove", "Index this folder again", () => { c.RemoveExclude(path); Refresh(); }); rm.Content = "Remove"; DockPanel.SetDock(rm, Dock.Right); line.Children.Add(rm);
+                var ic = Icons.Make("folder", 13, Ui.Res("Muted")); ic.Margin = new Thickness(0, 0, 8, 0); ic.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(ic, Dock.Left); line.Children.Add(ic);
+                line.Children.Add(new TextBlock { Text = path, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                ex.Children.Add(line);
+            }
+            var add = Ui.Btn("Add a folder...", "Pick a folder to leave out", () => { var p = PickFolder(); if (p != null) { var err = c.AddExclude(p); if (err != null) MessageBox.Show(this, err, "Hallow Find"); Refresh(); } });
+            add.HorizontalAlignment = HorizontalAlignment.Left; add.Margin = new Thickness(0, 8, 0, 0); ex.Children.Add(add);
+            ex.Children.Add(Note("Always left out: the Recycle Bin, System Volume Information, Windows' component store and update caches (WinSxS, Installer, servicing, SoftwareDistribution, DriverStore ...), Windows setup and recovery folders, page / hibernation files, other people's profiles in " + c.ProfilesRootText + ", Hallow Find's own index folder, and anything Windows won't let you read.", "circle-info", false));
+            sp.Children.Add(Ui.Card(ex));
+
+            var op = new StackPanel(); op.Children.Add(Ui.Label("OPTIONS"));
+            op.Children.Add(Ui.Switch("Pause indexing while a game or full-screen app runs", c.S.PauseForGames, v => { c.S.PauseForGames = v; c.S.Save(); }));
+            op.Children.Add(Ui.Switch("Walk the drives again after each start (catches changes made while Hallow Find was closed)", c.S.RefreshAtStart, v => { c.S.RefreshAtStart = v; c.S.Save(); }));
+            op.Children.Add(Ui.Switch("Leave hidden and system files out (applies at the next rebuild)", c.S.SkipHidden, v => { c.S.SkipHidden = v; c.S.Save(); }));
+            op.Children.Add(Ui.Small("The walk runs in Windows' background mode (lowest CPU and disk priority), so games, copies and downloads go first."));
+            sp.Children.Add(Ui.Card(op));
+
+            sp.Children.Add(Note("Privacy: the index is only on this PC (" + Path.Combine("%LOCALAPPDATA%", "HallowFind", "index.bin") + ") - never synced, uploaded or sent. Other Hallow apps only see counts (how many files, whether it's indexing); no file name, path or search ever goes over the Hallow pipe.", "shield-halved", false));
+        }
+        string PickFolder()
+        {
+            using (var d = new System.Windows.Forms.FolderBrowserDialog { Description = "Hallow Find won't index this folder (or anything in it)", ShowNewFolderButton = false })
+                return d.ShowDialog() == System.Windows.Forms.DialogResult.OK ? d.SelectedPath : null;
+        }
+
+        public void RefreshValues()
+        {
+            var ix = c.Index.Live;
+            if (countLine != null) countLine.Text = ix == null ? "No index yet" : N(ix.Files) + " files   ·   " + N(ix.Dirs) + " folders";
+            if (stateLine != null) { var s = c.StatusLine(); stateLine.Text = s[1]; stateLine.Foreground = s[0] == "pause" ? Pal.B("#FFB060") : Ui.Res("Text"); }
+            if (progressTrack != null)
+            {
+                var p = c.Index.Progress; bool on = c.Index.Walking;
+                progressTrack.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                double w = Math.Max(0, (progressTrack.ActualWidth > 0 ? progressTrack.ActualWidth : 560));
+                progressFill.Width = p >= 0 ? w * p / 100.0 : w * 0.25;
+                progressFill.HorizontalAlignment = HorizontalAlignment.Left;
+            }
+            if (memLine != null) memLine.Text = c.IndexDetails();
+            if (keyNote != null) FillKey();
+        }
+
+        // ================================================================ settings
+        void SettingsPage(StackPanel sp)
+        {
+            H1("Settings", null, sp);
+            var s = c.S;
+            var hk = new StackPanel(); hk.Children.Add(Ui.Label("SEARCH BAR"));
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            row.Children.Add(new TextBlock { Text = "Hotkey", VerticalAlignment = VerticalAlignment.Center, Width = 110 });
+            keyBox = new TextBox { Style = Ui.St("Field"), IsReadOnly = true, Cursor = Cursors.Hand, Width = 200, ToolTip = "Click, then press the keys" };
+            Recorder(keyBox); row.Children.Add(keyBox);
+            var def = Ui.Btn("Use the default", "Alt+Space (or Ctrl+Alt+Space when another app holds Alt+Space)", () => { c.SetHotkey(null); FillKey(); }); def.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(def);
+            hk.Children.Add(row);
+            keyNote = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(110, 2, 0, 4) }; hk.Children.Add(keyNote);
+            hk.Children.Add(Ui.Small("Click the box and press the keys you want; Backspace = no hotkey. Windows' own Win+ keys are refused. The tray icon (or Hallow Hub's) also opens the search bar."));
+            sp.Children.Add(Ui.Card(hk));
+            FillKey();
+
+            var web = new StackPanel(); web.Children.Add(Ui.Label("WEB SEARCH"));
+            var wr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            wr.Children.Add(new TextBlock { Text = "Search engine", VerticalAlignment = VerticalAlignment.Center, Width = 110 });
+            var names = Web.Order.Select(Web.Name).ToList();
+            var cb = new ComboBox { Style = Ui.St("Combo"), Width = 200, ItemsSource = names, SelectedIndex = Math.Max(0, Array.IndexOf(Web.Order, s.Engine)) };
+            cb.SelectionChanged += (o, e) => { s.Engine = Web.Order[Math.Max(0, cb.SelectedIndex)]; s.Save(); };
+            wr.Children.Add(cb); web.Children.Add(wr);
+            web.Children.Add(Ui.Switch("End every search with \"Search the web for ...\"", s.WebFallback, v => { s.WebFallback = v; s.Save(); }));
+            web.Children.Add(Ui.Small("Shortcuts: g (Google), ddg (DuckDuckGo), b (Bing), br (Brave), ? (your engine) - for example \"g weather\". Nothing is sent anywhere until you press Enter; it opens in your default browser."));
+            sp.Children.Add(Ui.Card(web));
+
+            var lk = new StackPanel(); lk.Children.Add(Ui.Label("LOOK AND HALLOW FAMILY"));
+            var lr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            lr.Children.Add(new TextBlock { Text = "Light or dark", VerticalAlignment = VerticalAlignment.Center, Width = 110 });
+            var looks = new[] { Look.Follow, Look.Light, Look.Dark };
+            var lc = new ComboBox { Style = Ui.St("Combo"), Width = 230, ItemsSource = new[] { "Same as Hallow (theme.json)", "Light", "Dark" }, SelectedIndex = Math.Max(0, Array.IndexOf(looks, s.Look)) };
+            lc.SelectionChanged += (o, e) => { s.Look = looks[lc.SelectedIndex]; s.Save(); Dispatcher.BeginInvoke(new Action(() => c.ApplyLook(true))); };
+            lr.Children.Add(lc); lk.Children.Add(lr);
+            lk.Children.Add(Ui.Switch("Use the Hallow accent colour (from Hallow Toolkit)", s.UseHallowAccent, v => { s.UseHallowAccent = v; s.Save(); Dispatcher.BeginInvoke(new Action(() => c.ApplyLook(true))); }));
+            lk.Children.Add(Ui.Switch("Use the Hallow icon (when Hallow Hub runs, Find is in its tray menu instead of having its own icon)", s.UseHallowIcon, v => { s.UseHallowIcon = v; s.Save(); }));
+            sp.Children.Add(Ui.Card(lk));
+
+            var ab = new StackPanel(); ab.Children.Add(Ui.Label("ABOUT"));
+            ab.Children.Add(Ui.Small("Hallow Find " + Program.Version + ".  " + (c.UpdateText ?? "Checks GitHub for updates once a day and always asks before installing.")));
+            var br = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            var up = Ui.Btn("Check for updates", "Looks for a newer version on GitHub (asks before installing)", () => { if (c.HasUpdate) c.InstallUpdate(this); else { c.CheckForUpdate(true); Refresh(); } }); up.Margin = new Thickness(0, 0, 8, 0); br.Children.Add(up);
+            var cr = Ui.Btn("Crash reports", "Reports stay on this PC", () => { try { Directory.CreateDirectory(Crash.Dir); c.OpenFolder(Crash.Dir); } catch { } }); cr.Margin = new Thickness(0, 0, 8, 0); br.Children.Add(cr);
+            br.Children.Add(Ui.Btn("Quit", "Close Hallow Find (the index is saved first)", () => c.Quit()));
+            ab.Children.Add(br);
+            ab.Children.Add(Ui.Small("Everything stays on this PC. Other Hallow apps see counts and states, never file names, paths or what you search for. Icons: Font Awesome Free (CC BY 4.0)."));
+            sp.Children.Add(Ui.Card(ab));
+        }
+        void FillKey()
+        {
+            if (keyBox == null || keyNote == null) return;
+            if (!keyBox.IsKeyboardFocused) keyBox.Text = string.IsNullOrEmpty(c.HotkeyActive) ? (c.S.Hotkey == "" ? "(none)" : "(not working)") : c.HotkeyActive;
+            var p = c.HotkeyProblem;
+            keyNote.Text = p ?? (c.S.Hotkey == null ? "The default. Press it anywhere to search." : "");
+            keyNote.Foreground = p != null ? Pal.B("#FFB060") : Ui.Res("Muted");
+        }
+        void Recorder(TextBox box)
+        {
+            box.GotKeyboardFocus += (s, e) => { c.SuspendHotkey(); box.Text = "Press the keys..."; };
+            box.LostKeyboardFocus += (s, e) => { c.ApplyHotkey(); FillKey(); };
+            box.PreviewKeyDown += (s, e) =>
+            {
+                var key = e.Key == Key.System ? e.SystemKey : e.Key;
+                if (key == Key.Tab) return;
+                e.Handled = true;
+                if (key == Key.Escape) { Keyboard.ClearFocus(); FocusManager.SetFocusedElement(this, this); return; }
+                if (key == Key.Back || key == Key.Delete) { c.S.Hotkey = ""; c.S.Save(); box.Text = "(none)"; return; }
+                var hk = Hotkey.FromKey(key, Keyboard.Modifiers);
+                if (hk.IsNone) return;
+                var why = Hotkeys.Refuse(hk) ?? Hotkeys.FamilyClash(hk.ToString());
+                if (why != null) { keyNote.Text = why; keyNote.Foreground = Pal.B("#FFB060"); return; }
+                c.S.Hotkey = hk.ToString(); c.S.Save(); box.Text = hk.ToString(); keyNote.Text = "";
+            };
+        }
+
+        // ================================================================ tips
+        void TipsPage(StackPanel sp)
+        {
+            H1("Search tips", "Type in the search bar - results appear as you type.", sp);
+            Func<string, string[][], Border> table = (label, rowsData) =>
+            {
+                var p = new StackPanel(); p.Children.Add(Ui.Label(label));
+                var g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) }); g.ColumnDefinitions.Add(new ColumnDefinition());
+                int r = 0;
+                foreach (var row in rowsData)
+                {
+                    g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    var a = new TextBlock { Text = row[0], FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Margin = new Thickness(0, 3, 12, 3), TextWrapping = TextWrapping.Wrap };
+                    var b = new TextBlock { Text = row[1], FontSize = 12, Foreground = Ui.Res("Muted"), Margin = new Thickness(0, 3, 0, 3), TextWrapping = TextWrapping.Wrap };
+                    Grid.SetRow(a, r); Grid.SetRow(b, r); Grid.SetColumn(b, 1); g.Children.Add(a); g.Children.Add(b); r++;
+                }
+                p.Children.Add(g); return Ui.Card(p);
+            };
+            sp.Children.Add(table("FILES", new[] {
+                new[] { "tax 2025", "both words in the name, any order, any case" },
+                new[] { "\"tax return\"", "these words together" },
+                new[] { "invoice -draft", "leave names with \"draft\" out" },
+                new[] { "*.psd   ext:pdf;docx", "only these file types" },
+                new[] { "folder:   file:", "only folders / only files" },
+                new[] { "in:projects readme", "inside a folder whose path has \"projects\"" },
+                new[] { "path:src\\main   src\\app.cs", "anywhere in the full path" },
+                new[] { "size:>100mb   size:<1kb", "bigger / smaller than (1 KB = 1024 bytes)" },
+                new[] { "size:10mb..1gb   size:huge", "between; or empty, tiny, small, medium, large, huge, gigantic" },
+                new[] { "modified:today   dm:week", "today, yesterday, week, month, year" },
+                new[] { "modified:>2025-01-01   dm:2024", "after a date; a year; a month (2025-03)" } }));
+            sp.Children.Add(table("EVERYTHING ELSE", new[] {
+                new[] { "= 2 * (3 + 4)^2", "a sum (Enter copies the answer); \"=\" only shows the calculator" },
+                new[] { "200 + 15%   15% of 80", "percentages" },
+                new[] { "sqrt 2   sin 30   log 1000", "functions (degrees for sin / cos / tan)" },
+                new[] { "10 km to mi   5 gb in mb", "units: KB-TB, mm-km, in, ft, yd, mi, g, kg, lb, oz, °C, °F, K, L, ml, gal, km/h, mph" },
+                new[] { "g weather   ddg   b   br   ?", "the web (Google, DuckDuckGo, Bing, Brave, your engine)" },
+                new[] { "bluetooth   display   update", "Windows settings pages" },
+                new[] { "> night", "commands from the running Hallow apps (the ones in Hallow Hub's menu)" } }));
+            sp.Children.Add(table("KEYS", new[] {
+                new[] { "↑ ↓   Page Up / Down", "move" },
+                new[] { "Tab   Shift+Tab", "next / previous group" },
+                new[] { "Enter", "open (run an app, open a file, copy a sum)" },
+                new[] { "Ctrl+Enter", "open the folder it's in" },
+                new[] { "Ctrl+Shift+C", "copy the path" },
+                new[] { "Esc", "close" } }));
+        }
+    }
+}

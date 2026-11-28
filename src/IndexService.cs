@@ -1,0 +1,372 @@
+// Hallow Find - keeping the index: load index.bin at start (search works at once), walk the drives in the background (the first
+// time, after "Rebuild index", and - unless switched off - once after each start to catch what changed while Hallow Find was
+// closed), and keep it current with FileSystemWatcher. Each drive gets one watcher per top-level folder plus one for the drive's
+// own files, so when Windows' change buffer overflows (a big copy or unzip) only that top-level folder is listed again.
+// Every change event is handled by looking at the path again (exists? folder? size? time?), so events can be merged, repeated or
+// replayed safely. While a walk is running, events are kept and replayed on the new index before it replaces the old one.
+// One writer at a time: the walk while it builds a new index, otherwise the change thread.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+
+namespace HallowFind
+{
+    public class IndexService : IDisposable
+    {
+        public volatile FileIndex Live;
+        public volatile string State = "starting";      // starting | loading | building | refreshing | ready | off
+        public volatile bool GamePaused;
+        public Func<List<string>> RootsProvider = () => new List<string>();
+        public Func<Excludes> ExcludesProvider = () => new Excludes();
+        public Func<bool> SkipHidden = () => false;
+        public string IndexFile;                         // null = never saved (tests)
+        public string IgnoreDir, IgnoreDir2;             // change events for files directly in these folders are ignored (index.bin, status.json)
+        public event Action Changed;                     // state / counts changed (may come from any thread)
+        public DateTime? LastRebuild; public double LastRebuildSeconds;
+        public int WalkerThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
+
+        Walker walker; FileIndex target; volatile bool walking, stopping;
+        int expected;                                    // the old index's size while refreshing (for a progress estimate)
+        string walkingRoot;
+        readonly object q = new object();
+        List<Ev> pending = new List<Ev>(); readonly List<Ev> replay = new List<Ev>();
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
+        readonly Dictionary<string, FileSystemWatcher> byPath = new Dictionary<string, FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
+        Thread changes;
+        FileIndex savedIx; int savedVersion = -1;
+        public long EventsHandled, Overflows;
+
+        enum K { Path, Rename, Overflow, Exclude, Include }
+        class Ev { public K Kind; public string A, B; }
+
+        public bool Walking { get { return walking; } }
+        public long Scanned { get { var w = walker; return w == null ? 0 : Interlocked.Read(ref w.Scanned); } }
+        public string WalkingRoot { get { return walkingRoot; } }
+        // 0-100 while refreshing (the old index size is the estimate), -1 when unknown
+        public int Progress { get { if (!walking || expected <= 0) return -1; return (int)Math.Min(99, Scanned * 100 / expected); } }
+        public int WatcherCount { get { if (SnapWatchers >= 0) return SnapWatchers; lock (watchers) return watchers.Count; } }
+        // --snap: made-up states (no thread, no disk)
+        public int SnapWatchers = -1;
+        public void SnapReady(FileIndex ix) { walking = false; walker = null; Live = ix; State = "ready"; LastRebuild = ix.BuiltUtc; LastRebuildSeconds = ix.BuildSeconds; }
+        public void SnapWalking(bool building, long scanned, int expectedCount, string root) { walking = true; expected = expectedCount; walkingRoot = root; walker = new Walker(); walker.Scanned = scanned; State = building ? "building" : "refreshing"; }
+
+        // ================================================================ start / stop
+        public void Start(bool refreshAtStart, bool async)
+        {
+            changes = new Thread(ChangeLoop) { IsBackground = true, Name = "index changes" }; changes.Start();
+            Action go = () =>
+            {
+                State = "loading"; Fire();
+                var sw = Stopwatch.StartNew();
+                FileIndex loaded = IndexFile == null ? null : FileIndex.Load(IndexFile);
+                var roots = RootsProvider();
+                StartWatchers(roots);
+                if (loaded != null)
+                {
+                    Live = loaded; savedIx = loaded; savedVersion = loaded.Version;
+                    LastRebuild = loaded.BuiltUtc; LastRebuildSeconds = loaded.BuildSeconds;
+                    State = "ready"; Fire();
+                    bool sameRoots = loaded.RootPaths().OrderBy(x => x, StringComparer.OrdinalIgnoreCase).SequenceEqual(roots.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+                    if (refreshAtStart || !sameRoots) StartWalk(false);
+                }
+                else StartWalk(false);
+            };
+            if (async) new Thread(() => go()) { IsBackground = true, Name = "index load" }.Start(); else go();
+        }
+
+        // a full re-walk; the current index keeps answering searches until the new one is done
+        public bool Rebuild() { return StartWalk(false); }
+
+        bool StartWalk(bool sync)
+        {
+            lock (q)
+            {
+                if (walking || stopping) return false;
+                walking = true; replay.Clear();
+            }
+            var roots = RootsProvider();
+            var w = new Walker { Ex = ExcludesProvider(), SkipHidden = SkipHidden(), Threads = WalkerThreads };
+            w.Paused = () => GamePaused && !stopping;
+            var t = new FileIndex(Math.Max(4096, Live == null ? 0 : Live.Count + 4096), Math.Max(65536, Live == null ? 0 : Live.PoolLen + 65536));
+            expected = Live == null ? 0 : Live.LiveCount;
+            walker = w; target = t;
+            if (Live == null) Live = t;   // the first build: search sees results while it runs
+            State = Live == t ? "building" : "refreshing"; Fire();
+            ThreadStart run = () =>
+            {
+                var sw = Stopwatch.StartNew();
+                try
+                {
+                    foreach (var r in roots)
+                    {
+                        if (w.Cancel || stopping) break;
+                        walkingRoot = r; Fire();
+                        int id; t.Lock.EnterWriteLock(); try { id = t.AddRoot(r); } finally { t.Lock.ExitWriteLock(); }
+                        w.Walk(t, id, r);
+                    }
+                }
+                catch { }
+                walkingRoot = null;
+                if (w.Cancel || stopping) { lock (q) { walking = false; } State = Live == t ? "ready" : State; Fire(); return; }
+                t.BuiltUtc = DateTime.UtcNow; t.BuildSeconds = sw.Elapsed.TotalSeconds;
+                t.Lock.EnterWriteLock(); try { t.Trim(); } finally { t.Lock.ExitWriteLock(); }
+                lock (q)
+                {
+                    Live = t; walking = false;
+                    var all = new List<Ev>(replay); all.AddRange(pending); pending = all; replay.Clear();   // replay what happened during the walk, then the rest
+                }
+                LastRebuild = t.BuiltUtc; LastRebuildSeconds = t.BuildSeconds; State = "ready";
+                wake.Set(); Fire();
+                SaveNow();
+            };
+            if (sync) run(); else new Thread(run) { IsBackground = true, Name = "index walk" }.Start();
+            return true;
+        }
+
+        // tests: wait until the walk and the queued changes are done
+        public bool WaitIdle(int ms)
+        {
+            var until = DateTime.UtcNow.AddMilliseconds(ms);
+            while (DateTime.UtcNow < until)
+            {
+                bool idle; lock (q) idle = !walking && pending.Count == 0 && !busy;
+                if (idle && State == "ready") return true;
+                Thread.Sleep(20);
+            }
+            return false;
+        }
+
+        public void SaveNow()
+        {
+            var ix = Live; if (ix == null || IndexFile == null || walking && ix == target) return;
+            if (ix == savedIx && ix.Version == savedVersion) return;
+            ix.Lock.EnterReadLock();
+            try { int v = ix.Version; ix.Save(IndexFile); savedIx = ix; savedVersion = v; }
+            catch { }
+            finally { ix.Lock.ExitReadLock(); }
+        }
+        public bool Dirty { get { var ix = Live; return ix != null && (ix != savedIx || ix.Version != savedVersion); } }
+
+        public void Dispose()
+        {
+            stopping = true;
+            var w = walker; if (w != null) w.Cancel = true;
+            lock (watchers) { foreach (var fw in watchers) try { fw.EnableRaisingEvents = false; fw.Dispose(); } catch { } watchers.Clear(); byPath.Clear(); }
+            wake.Set();
+            if (changes != null) changes.Join(3000);
+        }
+
+        void Fire() { var c = Changed; if (c != null) try { c(); } catch { } }
+
+        // ================================================================ watchers
+        void StartWatchers(List<string> roots)
+        {
+            foreach (var r in roots)
+            {
+                var root = r.Length == 2 && r[1] == ':' ? r + "\\" : r;
+                Watch(root, false);
+                try { foreach (var d in Directory.GetDirectories(root)) TopLevel(d); } catch { }
+            }
+        }
+        void TopLevel(string dir)
+        {
+            try
+            {
+                var ex = ExcludesProvider(); if (ex.Has(dir)) return;
+                var attrs = File.GetAttributes(dir);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) return;
+                Watch(dir, true);
+            }
+            catch { }
+        }
+        void Watch(string path, bool sub)
+        {
+            if (stopping) return;
+            lock (watchers) if (byPath.ContainsKey(path)) return;
+            try
+            {
+                var fw = new FileSystemWatcher(path) { IncludeSubdirectories = sub, InternalBufferSize = 64 * 1024,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Size | NotifyFilters.LastWrite | NotifyFilters.Attributes };
+                var top = path;
+                fw.Created += (s, e) => { Enqueue(K.Path, e.FullPath, null); if (!sub) TopLevelMaybe(e.FullPath); };
+                fw.Changed += (s, e) => Enqueue(K.Path, e.FullPath, null);
+                fw.Deleted += (s, e) => { Enqueue(K.Path, e.FullPath, null); if (!sub) Unwatch(e.FullPath); };
+                fw.Renamed += (s, e) => { Enqueue(K.Rename, e.OldFullPath, e.FullPath); if (!sub) { Unwatch(e.OldFullPath); TopLevelMaybe(e.FullPath); } };
+                fw.Error += (s, e) =>
+                {
+                    if (e.GetException() is InternalBufferOverflowException) { Interlocked.Increment(ref Overflows); Enqueue(K.Overflow, top, sub ? null : "shallow"); return; }
+                    Unwatch(top); Enqueue(K.Path, top, null);   // the folder went away (or the drive did)
+                };
+                fw.EnableRaisingEvents = true;
+                lock (watchers) { watchers.Add(fw); byPath[path] = fw; }
+            }
+            catch { }
+        }
+        // a new top-level folder: watch it, then list it once more (whatever was made inside before its watcher started)
+        void TopLevelMaybe(string p) { try { if (Directory.Exists(p)) { TopLevel(p); Enqueue(K.Overflow, p, null); } } catch { } }
+        void Unwatch(string p)
+        {
+            lock (watchers)
+            {
+                FileSystemWatcher fw; if (!byPath.TryGetValue(p, out fw)) return;
+                byPath.Remove(p); watchers.Remove(fw);
+                try { fw.EnableRaisingEvents = false; fw.Dispose(); } catch { }
+            }
+        }
+
+        // tests: what Windows does when a watcher's buffer overflows
+        public void SimulateOverflow(string dir) { Enqueue(K.Overflow, dir.TrimEnd('\\'), null); }
+        void Enqueue(K kind, string a, string b)
+        {
+            if (stopping || a == null) return;
+            if (Ignored(a) && (b == null || Ignored(b))) return;
+            lock (q) pending.Add(new Ev { Kind = kind, A = a, B = b });
+            wake.Set();
+        }
+        bool Ignored(string p)
+        {
+            int k = p.LastIndexOf('\\'); if (k <= 0) return false;
+            var dir = p.Substring(0, k);
+            return (IgnoreDir != null && string.Equals(dir, IgnoreDir, StringComparison.OrdinalIgnoreCase)) || (IgnoreDir2 != null && string.Equals(dir, IgnoreDir2, StringComparison.OrdinalIgnoreCase));
+        }
+        // "Don't index these folders" changed: drop the folder now, or list it again
+        public void Exclude(string path) { lock (q) pending.Add(new Ev { Kind = K.Exclude, A = path.TrimEnd('\\') }); wake.Set(); }
+        public void Include(string path) { lock (q) pending.Add(new Ev { Kind = K.Include, A = path.TrimEnd('\\') }); wake.Set(); }
+
+        // ================================================================ the change thread
+        volatile bool busy;
+        void ChangeLoop()
+        {
+            while (!stopping)
+            {
+                if (wake.WaitOne(400)) Thread.Sleep(150);   // let a burst of events arrive, then handle them together
+                if (stopping) return;
+                List<Ev> batch; FileIndex live; bool record;
+                lock (q)
+                {
+                    if (pending.Count == 0) continue;
+                    batch = pending; pending = new List<Ev>(); busy = true;
+                    record = walking; live = Live;
+                    if (record) replay.AddRange(batch);
+                }
+                try
+                {
+                    // while the first build runs, the live index IS the one being built: just keep the events for later
+                    if (!(record && live == target)) Apply(live, batch);
+                }
+                catch { }
+                finally { busy = false; }
+                Fire();
+            }
+        }
+
+        void Apply(FileIndex ix, List<Ev> batch)
+        {
+            if (ix == null) return;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ex = ExcludesProvider();
+            foreach (var e in batch)
+            {
+                if (stopping) return;
+                Interlocked.Increment(ref EventsHandled);
+                try
+                {
+                    switch (e.Kind)
+                    {
+                        case K.Rename: Rename(ix, e.A, e.B, ex); seen.Remove(e.A); seen.Remove(e.B); break;
+                        case K.Overflow: if (e.B == "shallow") Shallow(ix, e.A, ex); else Rescan(ix, e.A, ex); seen.Clear(); break;
+                        case K.Exclude: ix.Lock.EnterWriteLock(); try { var id = ix.Find(e.A); if (id >= 0 && (ix.Flags[id] & FileIndex.FRoot) == 0) ix.Remove(id); } finally { ix.Lock.ExitWriteLock(); } break;
+                        case K.Include: Sync(ix, e.A, ex, 0); break;
+                        default: if (seen.Add(e.A)) Sync(ix, e.A, ex, 0); break;
+                    }
+                }
+                catch { }
+            }
+            if (ix.Deleted > Math.Max(20000, ix.Count / 4)) { ix.Lock.EnterWriteLock(); try { ix.Compact(); } finally { ix.Lock.ExitWriteLock(); } }
+        }
+
+        static string ParentOf(string p) { int k = p.TrimEnd('\\').LastIndexOf('\\'); return k <= 0 ? null : p.Substring(0, k); }
+        static string NameOf(string p) { var t = p.TrimEnd('\\'); int k = t.LastIndexOf('\\'); return k < 0 ? t : t.Substring(k + 1); }
+
+        // makes the index agree with the disk for one path (adds / updates / removes; a new folder is listed fully)
+        public void Sync(FileIndex ix, string path, Excludes ex, int depth)
+        {
+            path = path.TrimEnd('\\');
+            if (depth > 64 || ex.Covers(path)) return;
+            string rest; ix.Lock.EnterReadLock(); int root; try { root = ix.RootOf(path, out rest); } finally { ix.Lock.ExitReadLock(); }
+            if (root < 0) return;
+            uint a; long size; int min;
+            bool exists = Native.Stat(path, out a, out size, out min);
+            if (exists && SkipHidden() && (a & (Native.AttrHidden | Native.AttrSystem)) != 0 && rest.Length > 0) exists = false;
+            bool isDir = exists && (a & Native.AttrDirectory) != 0, walk = false; int newId = -1;
+            ix.Lock.EnterWriteLock();
+            try
+            {
+                int id = ix.Find(path);
+                if (!exists) { if (id >= 0 && (ix.Flags[id] & FileIndex.FRoot) == 0) ix.Remove(id); return; }
+                if (id >= 0)
+                {
+                    if (ix.IsDir(id) == isDir) { ix.Update(id, a, size, min); return; }
+                    if ((ix.Flags[id] & FileIndex.FRoot) != 0) return;
+                    ix.Remove(id);
+                }
+                var parent = ParentOf(path); if (parent == null) return;
+                int pid = ix.Find(parent);
+                if (pid < 0)
+                {
+                    ix.Lock.ExitWriteLock();
+                    try { Sync(ix, parent, ex, depth + 1); } finally { ix.Lock.EnterWriteLock(); }
+                    if (ix.Find(path) >= 0) return;   // the parent's walk found it
+                    pid = ix.Find(parent); if (pid < 0) return;
+                }
+                newId = ix.Add(pid, NameOf(path), a, size, min);
+                walk = isDir && (a & Native.AttrReparse) == 0;
+            }
+            finally { ix.Lock.ExitWriteLock(); }
+            if (walk) new Walker { Ex = ex, SkipHidden = SkipHidden(), Threads = 1, Paused = () => GamePaused && !stopping }.Walk(ix, newId, path);
+        }
+
+        void Rename(FileIndex ix, string from, string to, Excludes ex)
+        {
+            bool done = false;
+            if (string.Equals(ParentOf(from), ParentOf(to), StringComparison.OrdinalIgnoreCase) && !ex.Covers(to))
+            {
+                ix.Lock.EnterWriteLock();
+                try
+                {
+                    int id = ix.Find(from), nid = ix.Find(to);
+                    if (id >= 0 && nid < 0 && (ix.Flags[id] & FileIndex.FRoot) == 0) { ix.Rename(id, NameOf(to)); done = true; }   // a renamed folder keeps everything in it
+                }
+                finally { ix.Lock.ExitWriteLock(); }
+            }
+            if (!done) Sync(ix, from, ex, 0);
+            Sync(ix, to, ex, 0);
+        }
+
+        // Windows' change buffer overflowed for this watcher: list its folder again
+        void Rescan(FileIndex ix, string dir, Excludes ex)
+        {
+            dir = dir.TrimEnd('\\'); int id;
+            ix.Lock.EnterWriteLock();
+            try { id = ix.Find(dir); if (id >= 0) ix.RemoveChildren(id); }
+            finally { ix.Lock.ExitWriteLock(); }
+            if (id < 0) { Sync(ix, dir, ex, 0); return; }
+            if (!Directory.Exists(dir)) { Sync(ix, dir, ex, 0); return; }
+            new Walker { Ex = ex, SkipHidden = SkipHidden(), Threads = 1, Paused = () => GamePaused && !stopping }.Walk(ix, id, dir);
+        }
+        // the drive's own watcher (files right in C:\) overflowed: check just those entries, not the whole drive
+        void Shallow(FileIndex ix, string dir, Excludes ex)
+        {
+            dir = dir.TrimEnd('\\'); var names = new List<string>();
+            ix.Lock.EnterReadLock();
+            try { int id = ix.Find(dir); if (id >= 0) for (int c = ix.FirstChild[id]; c >= 0; c = ix.NextSibling[c]) if (ix.IsLive(c)) names.Add(ix.Name(c)); }
+            finally { ix.Lock.ExitReadLock(); }
+            try { foreach (var p in Directory.GetFileSystemEntries(dir.Length == 2 ? dir + "\\" : dir)) names.Add(NameOf(p)); } catch { }
+            foreach (var n in names.Distinct(StringComparer.OrdinalIgnoreCase)) Sync(ix, dir + "\\" + n, ex, 0);
+        }
+    }
+}
