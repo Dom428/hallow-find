@@ -22,14 +22,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Find")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("Instant search: files on every drive, apps, sums, the web, settings")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace HallowFind
 {
     public static class Program
     {
-        public const string Version = "1.1";
+        public const string Version = "1.2";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -141,6 +141,67 @@ namespace HallowFind
             try { driveList = Drives.List(); } catch { }
             Index.RootsProvider = Roots; Index.ExcludesProvider = BuildExcludes; Index.SkipHidden = () => S.SkipHidden; Index.RootKind = RootKind;
             Index.IndexFile = snap ? null : Paths.IndexFile; Index.IgnoreDir = Paths.IndexDir; Index.IgnoreDir2 = Paths.Dir;
+            // 1.2: recent files / frequent folders / pins, and search inside files
+            History = new History(snap ? null : History.DefaultFile); if (!snap) History.Load();
+            Searcher.History = History; Searcher.Content = Content; Searcher.RecentRoots = RecentRoots;
+            Content.File = snap ? null : Path.Combine(Paths.IndexDir, "content.bin");
+            Content.Folders = () => S.ContentOn ? S.ContentFolders.Where(f => !Paths.TestMode || Paths.UnderTestDir(f)).ToList() : new List<string>();
+            Content.MaxBytes = () => S.ContentMaxKb * 1024L;
+            Content.Paused = () => contentGamePaused;
+            Content.Excluded = p => S.Excludes.Any(x => p.StartsWith(x.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) || string.Equals(p.TrimEnd('\\'), x.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+            Content.Changed = () => { if (!SnapMode) ui.BeginInvoke(new Action(() => { WriteStatus(false); if (main != null && main.IsVisible) main.RefreshValues(); })); };
+        }
+        public readonly History History;
+        public readonly ContentIndexer Content = new ContentIndexer();
+        volatile bool contentGamePaused;
+        // "Recent files" is topped up with the newest files here (from the index; test mode: folders of those names in the test folder)
+        public List<string> RecentRoots()
+        {
+            if (Paths.TestMode) return new[] { "Desktop", "Documents", "Downloads" }.Select(n => Path.Combine(Paths.TestRoot, n)).ToList();
+            var me = Me();
+            return new[] { Path.Combine(me, "Desktop"), Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), Path.Combine(me, "Downloads") }.Where(x => !string.IsNullOrEmpty(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        // ---- 1.2 settings actions
+        public void SetContentOn(bool on)
+        {
+            S.ContentOn = on; S.Save();
+            if (on) Content.Refresh(); else Content.Clear();   // off deletes content.bin
+            WriteStatus(false);
+        }
+        public string AddContentFolder(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "No folder.";
+            path = path.Trim().TrimEnd('\\');
+            if (Paths.TestMode && !Paths.UnderTestDir(path)) return "Test mode: only folders inside the test folder.";
+            if (path.Length <= 3) return "Pick a folder, not a whole drive - search inside files reads every text file in it.";
+            if (!Directory.Exists(path)) return "That folder isn't there.";
+            if (!S.ContentFolders.Contains(path, StringComparer.OrdinalIgnoreCase)) { S.ContentFolders.Add(path); S.Save(); }
+            if (S.ContentOn) Content.Refresh();
+            WriteStatus(false); return null;
+        }
+        public void RemoveContentFolder(string path)
+        {
+            S.ContentFolders.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase)); S.Save();
+            if (S.ContentOn) Content.Refresh();
+            WriteStatus(false);
+        }
+        public void SetContentMax(int kb) { S.ContentMaxKb = kb; S.Fix(); S.Save(); if (S.ContentOn) Content.Refresh(); }
+        public string ContentStatus()
+        {
+            if (!S.ContentOn) return "Off.";
+            if (S.ContentFolders.Count == 0) return "On - add a folder below.";
+            var ix = Content.Live; var st = Content.State;
+            if (st == "paused") return "Paused while a game or full-screen app runs - " + N(Content.Scanned) + " files looked at so far.";
+            if (Content.Running && ix == null) return "Reading your text files for the first time - " + N(Content.Scanned) + " looked at so far (search works when it's done).";
+            if (ix == null) return "Not built yet.";
+            return N(ix.TextFiles) + " text files, " + N(ix.WordCount) + " different words" + (Content.Running ? " - checking for changes (" + N(Content.Scanned) + " looked at)" : " - updated " + ix.BuiltUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)) + ".";
+        }
+        public string TogglePin(Result r)
+        {
+            var on = History.Toggle(r, Native.Minutes(Now().ToUniversalTime()));
+            if (on == null) return History.Pins.Count >= History.MaxPins ? "You have " + History.MaxPins + " pins already - unpin one first." : "That can't be pinned.";
+            WriteStatus(false);
+            return on.Value ? "Pinned to the top" : "Unpinned";
         }
 
         // made-up apps for test mode and --snap (never the real Start menu)
@@ -316,7 +377,9 @@ namespace HallowFind
             var games = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) }; games.Tick += (s, e) => CheckGame(); games.Start();
             var look = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; look.Tick += (s, e) => ApplyLook(false); look.Start();
             var save = new DispatcherTimer { Interval = TimeSpan.FromMinutes(10) }; save.Tick += (s, e) => { if (Index.Dirty) new Thread(Index.SaveNow) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start(); }; save.Start();
-            var apps = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) }; apps.Tick += (s, e) => { if (!fake) Apps.LoadAsync(null); }; apps.Start();
+            var apps = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) }; apps.Tick += (s, e) => { if (!fake) Apps.LoadAsync(null); if (S.ContentOn) Content.Refresh(); }; apps.Start();
+            // 1.2: the inside-files index - the saved one at once, then a check for changes a little after the start (not in the rush)
+            new Thread(() => { Content.LoadSaved(); ui.BeginInvoke(new Action(() => { WriteStatus(false); if (S.ContentOn && !Paths.TestMode) { var t0 = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) }; t0.Tick += (s, e) => { t0.Stop(); if (!exiting) Content.Refresh(); }; t0.Start(); } })); }) { IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start();
             if (!Paths.TestMode) { var host = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) }; host.Tick += (s, e) => CheckTrayHost(); host.Start(); CheckTrayHost(); }
             WriteStatus(true);
             DateTime lastCheck;
@@ -331,11 +394,13 @@ namespace HallowFind
         public void CheckGame()
         {
             bool want = false;
-            if (S.PauseForGames && Index.Walking)
+            if (S.PauseForGames && (Index.Walking || Content.Running))
             {
                 Games.Poll();
                 want = Games.Current != null || (!fake && GameWatcher.FullscreenOn);
             }
+            contentGamePaused = want && Content.Running;   // 1.2: search inside files waits too
+            want = want && Index.Walking;
             if (want != Index.GamePaused) { Index.GamePaused = want; ViewsSoon(); WriteStatus(false); }
         }
 
@@ -395,6 +460,7 @@ namespace HallowFind
             if (SnapMode) p.Previews.Source = Snaps.FakePreview;
             p.SetPreviewQuietly(S.Preview);
             p.PreviewChanged = on => { S.Preview = on; S.Save(); };
+            p.TogglePin = TogglePin; p.IsPinned = r => History.IsPinned(r);
             if (!fake) p.IconFor = IconFor;
             p.Opened = () =>
             {
@@ -408,7 +474,7 @@ namespace HallowFind
         // what a file or folder result's actions do (the search bar already asked before "recycle")
         public string Act(Result r, string action)
         {
-            if (r == null || r.Path == null || r.Group != Groups.Files) return "Nothing to do with that.";
+            if (!Groups.IsFile(r)) return "Nothing to do with that.";
             switch (action)
             {
                 case "copyfile": return Launcher.CopyFile(r.Path);
@@ -603,7 +669,10 @@ namespace HallowFind
         {
             Func<string, string, Dictionary<string, object>> it = (id, label) => new Dictionary<string, object> { { "id", id }, { "label", label } };
             var rb = it("rebuild", Index.Walking ? "Indexing..." : "Rebuild index"); if (Index.Walking) rb["enabled"] = false;
-            return new List<object> { it("search", "Search..."), new Dictionary<string, object> { { "id", "-" } }, rb, it("settings", "Settings") };
+            var l = new List<object> { it("search", "Search..."), new Dictionary<string, object> { { "id", "-" } }, rb };
+            if (S.ContentOn) { var cr = it("content-refresh", Content.Running ? "Reading text files..." : "Update search inside files"); if (Content.Running) cr["enabled"] = false; l.Add(cr); }
+            l.Add(it("settings", "Settings"));
+            return l;
         }
         public string Invoke(string id)
         {
@@ -611,6 +680,7 @@ namespace HallowFind
             {
                 case "search": ShowSearch(); return null;
                 case "rebuild": return Rebuild() ? null : "already indexing";
+                case "content-refresh": if (!S.ContentOn) return "search inside files is off"; Content.Refresh(); WriteStatus(false); return null;
                 case "settings": OpenMain(null); return null;
             }
             return "unknown item";
@@ -626,6 +696,8 @@ namespace HallowFind
                 { "drives", Roots().Count }, { "removableDrives", Roots().Count(r => RootKind(r) == "removable") }, { "networkShares", S.NetworkShares.Count }, { "networkUnwatched", Index.UnwatchedCount }, { "progress", Index.Progress }, { "scanned", Index.Walking ? Index.Scanned : 0 }, { "pausedForGame", Index.GamePaused },
                 { "lastRebuild", Index.LastRebuild.HasValue && Index.LastRebuild.Value.Year > 2000 ? Family.Time(Index.LastRebuild.Value.ToLocalTime()) : null }, { "lastRebuildSeconds", Math.Round(Index.LastRebuildSeconds, 1) },
                 { "watchers", Index.WatcherCount }, { "changesHandled", Interlocked.Read(ref Index.EventsHandled) }, { "excludedFolders", S.Excludes.Count },
+                { "contentOn", S.ContentOn }, { "contentState", S.ContentOn ? Content.State : "off" }, { "contentFolders", S.ContentFolders.Count }, { "contentFiles", Content.Live == null ? 0 : Content.Live.TextFiles },
+                { "pins", History.Pins.Count }, { "rememberOpened", S.RememberOpened },
                 { "apps", Apps.Items.Count }, { "hotkey", HotkeyActive }, { "hotkeyFallback", HotkeyFallback }, { "webEngine", S.Engine },
                 { "trayHosted", hostedByHub }, { "look", Look.IsLight ? "light" : "dark" }, { "lastCrash", Crash.Last().HasValue ? Family.Time(Crash.Last().Value) : null } });
         }
@@ -633,7 +705,7 @@ namespace HallowFind
         {
             if (SnapMode) return;
             var ix = Index.Live;
-            var key = Index.State + (ix == null ? 0 : ix.LiveCount / 1000) + Index.Walking + Index.GamePaused + Index.Progress / 5 + Index.WatcherCount + HotkeyActive + HotkeyFallback + S.Engine + hostedByHub + Look.IsLight + exiting + Apps.Items.Count + S.Excludes.Count + Index.LastRebuild;
+            var key = Index.State + (ix == null ? 0 : ix.LiveCount / 1000) + Index.Walking + Index.GamePaused + Index.Progress / 5 + Index.WatcherCount + HotkeyActive + HotkeyFallback + S.Engine + hostedByHub + Look.IsLight + exiting + Apps.Items.Count + S.Excludes.Count + Index.LastRebuild + S.ContentOn + Content.State + S.ContentFolders.Count + (Content.Live == null ? 0 : Content.Live.TextFiles) + History.Pins.Count + S.RememberOpened;
             if (!force && key == lastStatus) return; lastStatus = key;
             if (statusSoon == null) { statusSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) }; statusSoon.Tick += (s, e) => { statusSoon.Stop(); var json = StatusJson(); new Thread(() => Family.WriteStatus(json)) { IsBackground = true }.Start(); }; }
             statusSoon.Stop(); statusSoon.Start();
@@ -679,11 +751,12 @@ namespace HallowFind
             if (hotkeys != null) hotkeys.Dispose();
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             foreach (Window w in Application.Current.Windows.Cast<Window>().ToList()) try { w.Close(); } catch { }
+            Content.Stop(); Content.Wait(3000);
             Index.Dispose();
             try { Index.SaveNow(); } catch { }
             Application.Current.Shutdown();
         }
         // tests: stop the background bits without touching the WPF application
-        public void StopForTests() { exiting = true; if (drivePoll != null) drivePoll.Dispose(); Family.Stopping = true; if (hotkeys != null) hotkeys.Dispose(); Index.Dispose(); }
+        public void StopForTests() { exiting = true; if (drivePoll != null) drivePoll.Dispose(); Family.Stopping = true; if (hotkeys != null) hotkeys.Dispose(); Content.Stop(); Content.Wait(5000); Index.Dispose(); }
     }
 }

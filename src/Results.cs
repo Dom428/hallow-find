@@ -13,7 +13,11 @@ namespace HallowFind
     public static class Groups
     {
         public const string Calc = "Calculator", Apps = "Apps", Files = "Files & folders", Settings = "Settings", Hallow = "Hallow", Web = "Web";
-        public static readonly string[] Order = { Apps, Files, Settings, Hallow, Calc, Web };
+        // 1.2: pins on top; with an empty box also recent files and frequent folders; "content:" searches inside files
+        public const string Pinned = "Pinned", Recent = "Recent files", Frequent = "Frequent folders", Content = "Inside files";
+        public static readonly string[] Order = { Pinned, Apps, Files, Content, Settings, Hallow, Calc, Web };
+        // a row that stands for a file or folder on disk (actions, preview, Ctrl+C ...)
+        public static bool IsFile(Result r) { return r != null && r.Path != null && r.App == null && (r.Group == Files || r.Group == Recent || r.Group == Frequent || r.Group == Content || (r.Group == Pinned && r.Target == r.Path)); }
     }
 
     public class Result
@@ -109,7 +113,13 @@ namespace HallowFind
         public HallowCommands Hallow;
         public FindSettings S;
         public Func<DateTime> Now = () => DateTime.Now;
-        public int MaxApps = 5, MaxFiles = 8, MaxSettings = 4, MaxHallow = 6;
+        public int MaxApps = 5, MaxFiles = 8, MaxSettings = 4, MaxHallow = 6, MaxRecent = 5, MaxPinned = 8;
+        // 1.2
+        public History History;                                             // recent files, frequent folders, pins
+        public ContentIndexer Content;                                      // search inside files (null / not built = off)
+        public Func<string, bool> FileExists = File.Exists, DirExists = Directory.Exists;
+        public Func<List<string>> RecentRoots = () => new List<string>();
+        public Func<string, List<string>, int, string> Snippet = ContentIndex.Snippet;   // the line around the words (--snap: made up)   // Desktop, Documents, Downloads: newest files there top up "Recent files"
         readonly SearchCache cache = new SearchCache();
         readonly object gate = new object();
 
@@ -143,10 +153,14 @@ namespace HallowFind
             if (t.Length == 0)
             {
                 r.Mode = "empty";
-                foreach (var a in Apps.Recent(S, 5)) r.Items.Add(AppResult(a, 0, null));
-                if (r.Items.Count > 0) r.GroupTotals[Groups.Apps] = r.Items.Count;
+                int na = 0; foreach (var a in Apps.Recent(S, 5)) { r.Items.Add(AppResult(a, 0, null)); na++; }
+                if (na > 0) r.GroupTotals[Groups.Apps] = na;
+                AddRecent(r, nowMin);
+                AddPins(r, null, nowMin);   // last: pins go on top and aren't shown twice
                 return r;
             }
+            // ---- 1.2: content: words  (inside files)
+            if (t.StartsWith("content:", StringComparison.OrdinalIgnoreCase)) { RunContent(r, t.Substring(8), nowMin); return r; }
             // ---- prefixes
             string engine, wq;
             if (Web.Prefix(t, S.Engine, out engine, out wq)) { r.Mode = "web"; r.Items.Add(WebResult(engine, wq)); r.GroupTotals[Groups.Web] = 1; return r; }
@@ -204,11 +218,117 @@ namespace HallowFind
             {
                 r.Items.Add(WebResult(S.Engine, t)); r.GroupTotals[Groups.Web] = 1;
             }
+            // 1.2: pinned results that match go on top (and not twice)
+            if (!filtersOnly && words.Count > 0) AddPins(r, words, nowMin);
             // order: the groups in their order; a sum goes first
             var order = Groups.Order.ToList();
             if (calc != null) { order.Remove(Groups.Calc); order.Insert(0, Groups.Calc); }
             r.Items = r.Items.Select((x, i) => new { x, i }).OrderBy(p => order.IndexOf(p.x.Group)).ThenBy(p => p.i).Select(p => p.x).ToList();
             return r;
+        }
+
+        // ---- 1.2: pins, recent files, frequent folders, inside files
+        void AddPins(SearchResults r, IList<string> words, int nowMin)
+        {
+            if (History == null) return;
+            var found = new List<Result>();
+            foreach (var p in History.PinsFor(words))
+            {
+                var x = PinResult(p); if (x == null) continue;
+                x.Highlight = words == null ? null : words.ToList(); found.Add(x);
+                if (found.Count >= MaxPinned) break;
+            }
+            if (found.Count == 0) return;
+            var keys = new HashSet<string>(found.Select(x => (x.Target ?? x.Title ?? "").ToLowerInvariant()));
+            r.Items.RemoveAll(x => x.Group != Groups.Pinned && x.Group != Groups.Web && x.Group != Groups.Calc && keys.Contains((x.Target ?? x.Title ?? "").ToLowerInvariant()));
+            r.Items.InsertRange(0, found); r.GroupTotals[Groups.Pinned] = found.Count;
+            foreach (var g in new[] { Groups.Apps, Groups.Recent, Groups.Frequent, Groups.Settings }) if (r.GroupTotals.ContainsKey(g)) { int n = r.Items.Count(x => x.Group == g); if (n == 0) r.GroupTotals.Remove(g); else r.GroupTotals[g] = n; }
+        }
+        Result PinResult(Pin p)
+        {
+            switch (p.Kind)
+            {
+                case "file": case "folder":
+                    {
+                        bool dir = p.Kind == "folder"; if (dir ? !DirExists(p.Path) : !FileExists(p.Path)) return null;
+                        var folder = System.IO.Path.GetDirectoryName(p.Path.TrimEnd('\\'));
+                        var ext = dir ? null : System.IO.Path.GetExtension(p.Path);
+                        return new Result { Group = Groups.Pinned, Title = System.IO.Path.GetFileName(p.Path.TrimEnd('\\')) ?? p.Title, Sub = string.IsNullOrEmpty(folder) ? "Drive" : ShortPath(folder, 56), Fa = FaFor(ext, dir), Target = p.Path, Path = p.Path, IsDir = dir, Ext = ext };
+                    }
+                case "app":
+                    {
+                        var a = Apps.Items.FirstOrDefault(x => x.Id == p.AppId); if (a == null) return null;
+                        var x2 = AppResult(a, 0, null); x2.Group = Groups.Pinned; return x2;
+                    }
+                case "setting": return new Result { Group = Groups.Pinned, Title = p.Title, Sub = "Windows settings", Fa = p.Fa ?? "gear", Target = p.Target };
+                case "hallow":
+                    {
+                        if (Hallow == null) return null;
+                        var it = Hallow.Items.FirstOrDefault(x => string.Equals(x.App, p.HallowApp, StringComparison.OrdinalIgnoreCase) && x.Id == p.HallowId) ?? new HallowItem { App = p.HallowApp, Id = p.HallowId, Label = p.Title };
+                        return new Result { Group = Groups.Pinned, Title = it.Label ?? p.Title, Sub = HallowCommands.Pretty(it.App), Fa = "layer-group", Hallow = it };
+                    }
+            }
+            return null;
+        }
+        void AddRecent(SearchResults r, int nowMin)
+        {
+            if (History == null || S == null) return;
+            var have = new HashSet<string>(r.Items.Where(x => x.Path != null).Select(x => x.Path), StringComparer.OrdinalIgnoreCase);
+            var files = new List<Result>();
+            if (S.RememberOpened)
+                foreach (var o in History.RecentFiles(MaxRecent, FileExists))
+                {
+                    if (have.Contains(o.Path)) continue;
+                    var folder = System.IO.Path.GetDirectoryName(o.Path);
+                    files.Add(new Result { Group = Groups.Recent, Title = System.IO.Path.GetFileName(o.Path), Sub = (string.IsNullOrEmpty(folder) ? "Drive" : ShortPath(folder, 46)) + "  ·  opened " + Age(nowMin - o.Last, o.Last), Fa = FaFor(System.IO.Path.GetExtension(o.Path), false), Target = o.Path, Path = o.Path, Ext = System.IO.Path.GetExtension(o.Path) });
+                    have.Add(o.Path);
+                }
+            // topped up with the newest files in Desktop / Documents / Downloads (from the index - nothing is read)
+            var ix = Index();
+            if (files.Count < MaxRecent && ix != null)
+            {
+                var more = new List<FileHit>();
+                foreach (var root in RecentRoots())
+                {
+                    var q = FileQuery.Parse("file:", Now()); q.Scope = root.TrimEnd('\\');
+                    try { var h = FileSearch.Run(ix, q, MaxRecent, nowMin, new SearchCache()); if (!h.ScopeMissing) more.AddRange(h.Top); } catch { }
+                }
+                foreach (var h in more.Where(x => !x.IsDir && x.MTime > 0 && nowMin - x.MTime < 14 * 1440).OrderByDescending(x => x.MTime))
+                {
+                    if (files.Count >= MaxRecent) break;
+                    if (have.Contains(h.FullPath)) continue;
+                    var x = FileResult(h, null, nowMin); x.Group = Groups.Recent; x.Sub = ShortPath(h.Folder, 46) + "  ·  changed " + Age(nowMin - h.MTime, h.MTime);
+                    files.Add(x); have.Add(h.FullPath);
+                }
+            }
+            r.Items.AddRange(files); if (files.Count > 0) r.GroupTotals[Groups.Recent] = files.Count;
+            if (!S.RememberOpened) return;
+            var folders = new List<Result>();
+            foreach (var o in History.FrequentFolders(MaxRecent, nowMin, DirExists))
+            {
+                if (have.Contains(o.Path)) continue;
+                var parent = System.IO.Path.GetDirectoryName(o.Path);
+                var name = System.IO.Path.GetFileName(o.Path); if (string.IsNullOrEmpty(name)) name = o.Path;
+                folders.Add(new Result { Group = Groups.Frequent, Title = name, Sub = (string.IsNullOrEmpty(parent) ? "Drive" : ShortPath(parent, 46)) + "  ·  opened " + o.Count + (o.Count == 1 ? " time" : " times"), Fa = "folder", Target = o.Path, Path = o.Path, IsDir = true });
+            }
+            r.Items.AddRange(folders); if (folders.Count > 0) r.GroupTotals[Groups.Frequent] = folders.Count;
+        }
+        void RunContent(SearchResults r, string rest, int nowMin)
+        {
+            r.Mode = "content";
+            var words = ContentIndex.QueryWords(rest);
+            var live = Content == null ? null : Content.Live;
+            if (S != null && !S.ContentOn) { r.Notes.Add("Search inside files is off - turn it on in Settings > Inside files and pick the folders."); return; }
+            if (live == null) { r.Notes.Add(Content != null && Content.Running ? "The inside-files index is still being built - try again in a moment." : "There's no inside-files index yet - pick folders in Settings > Inside files."); return; }
+            if (words.Count == 0) { r.Notes.Add("Type the words to look for inside files, e.g. content: invoice 2025"); return; }
+            int total; var top = ContentIndexer.Search(live, words, MaxFiles, out total);
+            long cap = S == null ? 1024 * 1024 : (long)S.ContentMaxKb * 1024;
+            foreach (var f in top)
+            {
+                var folder = System.IO.Path.GetDirectoryName(f.Path); var snip = Snippet(f.Path, words, (int)Math.Min(int.MaxValue, cap));
+                r.Items.Add(new Result { Group = Groups.Content, Title = System.IO.Path.GetFileName(f.Path), Sub = snip != null ? snip + "  ·  " + ShortPath(folder, 30) : ShortPath(folder, 56), Fa = FaFor(System.IO.Path.GetExtension(f.Path), false), Target = f.Path, Path = f.Path, Ext = System.IO.Path.GetExtension(f.Path), Highlight = words });
+            }
+            if (total > 0) r.GroupTotals[Groups.Content] = total;
         }
 
         void AddHallow(SearchResults r, IList<string> words, int max, bool all)
@@ -266,12 +386,24 @@ namespace HallowFind
         public string Run(Result r, bool folder, ILauncher launcher)
         {
             if (r == null) return null;
-            if (folder) return r.Path != null ? launcher.ShowInFolder(r.Path) : null;
+            if (folder)
+            {
+                var e1 = r.Path != null ? launcher.ShowInFolder(r.Path) : null;
+                if (e1 == null && Groups.IsFile(r)) { var d = System.IO.Path.GetDirectoryName(r.Path.TrimEnd('\\')); if (!string.IsNullOrEmpty(d)) NoteOpened(d, true); }
+                return e1;
+            }
             if (r.Copy != null) return r.Copy.Length == 0 ? null : launcher.CopyText(r.Copy);
             if (r.Hallow != null) return Hallow == null ? "Hallow commands aren't available." : Hallow.Invoke(r.Hallow);
             if (r.OpenApp != null) return Hallow == null ? null : Hallow.Open(r.OpenApp, launcher);
             if (r.App != null) Used(r.App);
-            return r.Target == null ? null : launcher.Open(r.Target);
+            var err = r.Target == null ? null : launcher.Open(r.Target);
+            if (err == null && Groups.IsFile(r)) NoteOpened(r.Path, r.IsDir);
+            return err;
+        }
+        public void NoteOpened(string path, bool isDir)
+        {
+            if (History == null || S == null || !S.RememberOpened) return;
+            History.Note(path, isDir, Native.Minutes(Now().ToUniversalTime())); History.Save();
         }
         public void Used(AppEntry a)
         {

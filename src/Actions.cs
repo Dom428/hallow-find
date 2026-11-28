@@ -243,7 +243,7 @@ namespace HallowFind
                 var fi = new FileInfo(path); if (!fi.Exists) { p.Missing = true; return p; }
                 p.Size = fi.Length; p.Modified = fi.LastWriteTime; p.Created = fi.CreationTime;
                 var ext = fi.Extension;
-                if (PreviewText.IsText(path)) p.Lines = PreviewText.Read(path, 40, 16 * 1024, 160);
+                if (PreviewText.IsText(path)) p.Lines = PreviewText.Read(path, 40, 16 * 1024, 2000);   // 1.2: long lines wrap in the pane (1.1: cut at 160 and clipped)
                 else if (ImageExts.Contains(ext)) p.Image = Shell.Thumbnail(path, 256);
             }
             catch { }

@@ -2,7 +2,8 @@
 #   .\build.ps1          the app
 #   .\build.ps1 -Tests   also tests\FindTests.exe (index build / watcher / persistence on a generated temp tree, query parser and
 #                        filters, ranking, calculator and units, web queries, settings list, the 1.5 million entry search timing,
-#                        pipe / status contents - nothing is launched, no hotkey is registered, only the test folder is indexed)
+#                        pipe / status contents; 1.2: inside-files index and indexer, history / pins, the wrapping preview -
+#                        nothing is launched, no hotkey is registered, only the test folder is indexed)
 param([switch]$Tests)
 $ErrorActionPreference = 'Stop'
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
@@ -11,7 +12,7 @@ $src = Join-Path $PSScriptRoot 'src'
 $out = Join-Path $PSScriptRoot 'HallowFind.exe'
 $refs = "$wpf\PresentationFramework.dll", "$wpf\PresentationCore.dll", "$wpf\WindowsBase.dll", "$fw\System.Xaml.dll",
     "$fw\System.Windows.Forms.dll", "$fw\System.Drawing.dll", "$fw\System.Runtime.Serialization.dll", "$fw\System.Core.dll", "$fw\System.IO.Compression.dll", "$fw\System.IO.Compression.FileSystem.dll",
-    "$fw\System.Web.Extensions.dll"
+    "$fw\System.Web.Extensions.dll", "$fw\System.Security.dll"
 $common = @('/nologo', '/optimize+', "/win32icon:$src\hallow.ico", "/resource:$src\Theme.xaml,HallowFind.Theme.xaml", "/resource:$src\hallow.ico,HallowFind.hallow.ico") + ($refs | ForEach-Object { "/reference:$_" })
 $files = Get-ChildItem $src -Filter *.cs | ForEach-Object FullName
 & "$fw\csc.exe" @($common + @('/target:winexe', "/out:$out", '/main:HallowFind.Program') + $files)

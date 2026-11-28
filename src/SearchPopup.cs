@@ -34,6 +34,8 @@ namespace HallowFind
         public Func<string, int> FolderItems;               // the preview pane: entries in a folder (from the index)
         public PreviewLoader Previews = new PreviewLoader();
         public Action<bool> PreviewChanged;                  // Ctrl+P (the setting is saved)
+        public Func<Result, string> TogglePin;               // 1.2: Ctrl+Shift+P / the menu: pin to the top or unpin (-> a short message)
+        public Func<Result, bool> IsPinned = r => false;
         public bool Sync;                                    // --snap / tests: search (and preview) on the UI thread
         public Action Opened;
         public Action<string> Failed, Done;                  // an action went wrong / worked (a short notice)
@@ -229,7 +231,7 @@ namespace HallowFind
                     group = it.Group;
                     int total; r.GroupTotals.TryGetValue(group, out total);
                     int shown = items.Count(x => x.Group == group);
-                    var head = r.Mode == "empty" ? "Recent apps" : r.Mode == "scoped" ? (r.Text.Trim().Length == 0 ? "In this folder - newest first" : "In this folder") : group;
+                    var head = r.Mode == "empty" && group == Groups.Apps ? "Recent apps" : r.Mode == "scoped" ? (r.Text.Trim().Length == 0 ? "In this folder - newest first" : "In this folder") : group;
                     list.Children.Add(Header(head, total > shown ? shown.ToString("#,0", CultureInfo.InvariantCulture) + " of " + total.ToString("#,0", CultureInfo.InvariantCulture) : null, list.Children.Count == 0));
                 }
                 var row = Row(it, i); rows.Add(row); list.Children.Add(row);
@@ -237,7 +239,7 @@ namespace HallowFind
             if (items.Count == 0 && r.Mode != "empty")
                 list.Children.Add(new TextBlock { Text = r.ScopeMissing ? "This folder isn't in the index (a drive that isn't indexed, or a folder left out) - search everywhere with Backspace." : r.Mode == "calc" ? "Not a sum Hallow Find understands." : "Nothing found.",
                     Foreground = Ui.Res("Muted"), Margin = new Thickness(12, 14, 12, 16), FontSize = 13, TextWrapping = TextWrapping.Wrap });
-            if (r.Mode == "empty") Tips();
+            if (r.Mode == "empty" && items.Count < 6) Tips();
             var notes = new List<string>();
             if (r.Problems.Count > 0) notes.Add("Not understood: " + string.Join("; ", r.Problems));
             notes.AddRange(r.Notes);
@@ -257,7 +259,8 @@ namespace HallowFind
                 new[] { "code", "regex:^img_\\d{4}", "a regular expression on the name" },
                 new[] { "calculator", "15% of 80   10 km to mi", "sums and units - Enter copies the answer" },
                 new[] { "globe", "g weather   ddg news", "the web, in your default browser" },
-                new[] { "layer-group", "> night mode", "commands from the running Hallow apps" } };
+                new[] { "layer-group", "> night mode", "commands from the running Hallow apps" },
+                new[] { "file-lines", "content: invoice 2025", "inside text files (Settings > Inside files)" } };
             foreach (var t in tips)
             {
                 var g = new Grid { Margin = new Thickness(10, 3, 10, 3) };
@@ -345,7 +348,15 @@ namespace HallowFind
         public Result Selected { get { return sel >= 0 && sel < items.Count ? items[sel] : null; } }
         public int SelectedIndex { get { return sel; } }
         public void SelectIndex(int i) { Select(i); }
-        static bool IsFile(Result r) { return r != null && r.Group == Groups.Files && r.Path != null; }
+        static bool IsFile(Result r) { return Groups.IsFile(r); }
+        // 1.2: pin / unpin the selected result, then search again so it moves
+        public string Pin()
+        {
+            var r = Selected; if (r == null || TogglePin == null) return null;
+            var msg = TogglePin(r);
+            if (Done != null && msg != null) Done(msg);
+            Run(); return msg;
+        }
 
         void Keys(object s, KeyEventArgs e)
         {
@@ -364,7 +375,9 @@ namespace HallowFind
                     e.Handled = true;
                     if (alt) { if (IsFile(Selected)) DoAction("properties"); return; }
                     Go(ctrl); return;
-                case Key.P: if (ctrl && !alt) { e.Handled = true; PreviewOn = !PreviewOn; } return;
+                case Key.P:
+                    if (ctrl && shift && !alt) { e.Handled = true; Pin(); return; }
+                    if (ctrl && !alt) { e.Handled = true; PreviewOn = !PreviewOn; } return;
                 case Key.C:
                     if (ctrl && shift && Selected != null && CopyPath != null) { e.Handled = true; var err = CopyPath(Selected); if (err == null) HideNow(); return; }
                     if (ctrl && !shift && box.SelectionLength == 0 && IsFile(Selected)) { e.Handled = true; DoAction("copyfile"); }
@@ -444,6 +457,7 @@ namespace HallowFind
                 add("Copy", "Ctrl+C", () => DoAction("copyfile"));
             }
             if (r.Path != null && CopyPath != null) add("Copy path", "Ctrl+Shift+C", () => { if (CopyPath(r) == null) HideNow(); });
+            if (TogglePin != null && History.PinFor(r, 0) != null) { m.Items.Add(new Separator()); add(IsPinned(r) ? "Unpin" : "Pin to the top", "Ctrl+Shift+P", () => Pin()); }
             if (IsFile(r))
             {
                 m.Items.Add(new Separator());
@@ -498,8 +512,7 @@ namespace HallowFind
             }
             else if (p != null && p.Lines != null)
             {
-                var tb = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5, Foreground = Ui.Res("Text"), TextWrapping = TextWrapping.NoWrap, Text = p.Lines.Count == 0 ? "(empty)" : string.Join("\n", p.Lines.Take(22)) };
-                sp.Children.Add(new Border { Background = Ui.Res("Panel"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 0, 0, 10), MaxHeight = 260, ClipToBounds = true, Child = tb });
+                sp.Children.Add(TextPreview(p.Lines));
             }
             else
             {
@@ -530,6 +543,13 @@ namespace HallowFind
             sp.Children.Add(facts);
         }
 
+        // 1.2: the text preview wraps long lines (1.1 cut them off at the pane's edge) and scrolls when it's taller than the pane
+        public static Border TextPreview(List<string> lines)
+        {
+            var tb = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5, Foreground = Ui.Res("Text"), TextWrapping = TextWrapping.Wrap, Text = lines == null || lines.Count == 0 ? "(empty)" : string.Join("\n", lines.Take(22)) };
+            var sv = new ScrollViewer { Content = tb, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            return new Border { Background = Ui.Res("Panel"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 6, 4, 6), Margin = new Thickness(0, 0, 0, 10), MaxHeight = 260, Child = sv, Tag = "text-preview" };
+        }
         public void UpdateStatus()
         {
             if (Status == null) return;

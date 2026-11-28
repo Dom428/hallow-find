@@ -5,6 +5,27 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.2
+
+- **Search inside files** (opt-in, Settings > **Inside files**): pick folders and type **`content:` and the words** in the search bar
+  (`content: invoice 2025`) - files that have every word (the last one may be the start of a word), newest first, each with the
+  line where the word is. Only plain-text and code files (the preview pane's text types - **never `.env`**), up to a size cap
+  (256 KB / **1 MB** / 4 MB), never inside `node_modules`, `.git`, `bin`, `obj` and the like, never binaries. A **local inverted
+  index** (every word -> the files that have it) in `%LOCALAPPDATA%\HallowFind\content.bin`, **encrypted for your Windows account
+  (DPAPI)**; built on one thread in Windows' **background mode** (lowest CPU and I/O priority), **paused while a game or a
+  full-screen app runs**, refreshed every 30 minutes (and "Update now") reading only files whose size or time changed. Turning it
+  off deletes content.bin.
+- **Recent files and Frequent folders** when the box is empty (after Pinned and Recent apps): files you opened from the bar (newest
+  first), topped up with the newest files in Desktop, Documents and Downloads from the index (nothing is read), and the folders you
+  open most (opening a file counts for its folder; a week halves a count). Kept next to the index in
+  `%LOCALAPPDATA%\HallowFind\history.json` (local, never over the pipe); "Remember the files and folders I open" can be switched
+  off, and "Clear the history" forgets them.
+- **Pin results to the top**: **Ctrl+Shift+P** (or right-click > Pin to the top) on a file, folder, app, settings page or Hallow
+  command. Pins come first when the box is empty, and a pin that matches what you type goes on top of the results (never twice).
+  Up to 40; Ctrl+Shift+P again (or Unpin) removes it; "Unpin all" in Settings.
+- **Fix: the text preview no longer cuts long lines off** at the pane's edge (1.1 clipped them and stopped reading a line at 160
+  characters): lines now **wrap** to the pane's width (up to 2000 characters a line), and text taller than the pane scrolls.
+
 ## What's new in 1.1
 
 - **Search one folder**: `HallowFind.exe --in "<folder>" [text]` (and `open-in <folder>` on the pipe, for Hallow Files' "Open in
@@ -49,6 +70,7 @@ no service, and the index never leaves this PC. Part of the Hallow family (tray 
 | Delete | move it to the Recycle Bin - asks first (only with the caret at the end of the box, so Delete still edits text) |
 | right-click / menu key / Shift+F10 | Open, Open the folder it's in, Open with..., Open in Hallow Files, Copy, Copy path, Recycle Bin, Properties |
 | Ctrl+P | show / hide the preview pane |
+| Ctrl+Shift+P | pin the result to the top / unpin it (1.2) |
 | Backspace on an empty box | leave the folder scope (`--in`) |
 | Esc / clicking elsewhere | close |
 
@@ -57,7 +79,8 @@ no service, and the index never leaves this PC. Part of the Hallow family (tray 
   when what you typed is one. Each group shows its best few ("8 of 12,345" for files).
 - The empty bar shows your recently launched apps and a few tips.
 - **Prefixes**: `= 2+2` (calculator only), `> night` (Hallow commands only), `g weather` / `ddg` / `b` / `br` / `? cats`
-  (the web only).
+  (the web only), `content: words` (inside files, 1.2).
+- The empty bar (1.2): **Pinned**, **Recent apps**, **Recent files**, **Frequent folders** - and the tips while there's little else.
 
 ## Files: how the index works
 
@@ -162,6 +185,8 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   cache, or the first 16 KB of a text file) and nothing is kept. File-type icons in the list are still by extension only.
 - **Delete** always asks, and goes to the Recycle Bin (Explorer can undo it). Open with... hides "Always use this app", so it
   never changes your default apps.
+- **Inside files** (1.2) is off until you turn it on and only reads the folders you pick; its word index is encrypted with DPAPI
+  and deleted when you turn it off. **history.json** (1.2: files / folders opened from the bar, pins) stays next to the index.
 - **Nothing private over the pipe**: there is deliberately no `search` command; `status` and `status.json` hold **counts and
   states only** (no file name, folder, path or search text). Crash reports stay on this PC and hold only what broke.
 
@@ -172,20 +197,21 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 
 | Command | Reply |
 |---|---|
-| `ping` | `ok {"app":"Find","version":"1.1","look":"dark"}` |
+| `ping` | `ok {"app":"Find","version":"1.2","look":"dark"}` |
 | `status` | `ok <status.json>` |
 | `open` / `open settings\|index\|tips` | `ok` - the search bar / the settings window |
 | `open-in <folder>` | `ok` - the search bar scoped to that folder (a full path to an existing folder), or `error not a folder`. The reply never holds a path or a result. `HallowFind.exe --in "<folder>" [text]` sends `open-in <folder><TAB><text>` when Find already runs |
 | `rebuild` | `ok {"started":true,"indexState":"refreshing"}` |
 | `search ...` | `error not available over the pipe - file names and searches stay inside Hallow Find` |
-| `menu` / `invoke <id>` | Hub's tray menu: `search`, `rebuild`, `settings` |
+| `menu` / `invoke <id>` | Hub's tray menu: `search`, `rebuild`, `settings`; 1.2: `content-refresh` (only while search inside files is on) |
 | `quit` | `ok`, then it saves the index and exits |
 
 - **status.json** (`%APPDATA%\HallowFind`): `app`, `version`, `updated`, `running`, `indexState` (loading / building / refreshing /
   ready / paused), `entries`, `files`, `folders`, `drives` (a count), `removableDrives`, `networkShares`, `networkUnwatched`
   (counts), `progress` (-1 = unknown), `scanned`, `pausedForGame`,
   `lastRebuild`, `lastRebuildSeconds`, `watchers`, `changesHandled`, `excludedFolders` (a count), `apps` (a count), `hotkey`,
-  `hotkeyFallback`, `webEngine`, `trayHosted`, `look`, `lastCrash`.
+  `hotkeyFallback`, `webEngine`, `trayHosted`, `look`, `lastCrash`. 1.2 adds `contentOn`, `contentState` (off / building / ready /
+  paused), `contentFolders` and `contentFiles` (counts), `pins` (a count), `rememberOpened` - never a word, file name or folder.
 - Hub's one tray icon (`tray-host`, `notify Find\t...`), `theme.json` mode + accent (own accent gold `#F2C14E`), crash reports in
   `%APPDATA%\HallowFind\crashes` (never sent), updates from `Dom428/hallow-find` releases (SHA-256 checked, asks first).
 
@@ -225,7 +251,11 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 - **Changes are caught a little later**: `FileSystemWatcher` events are batched (~150-550 ms), and when Windows' buffer
   overflows the affected top-level folder is listed again, which can take seconds for a big one. Changes made **while Hallow
   Find isn't running** are caught by the background walk after the next start (Everything reads them from the journal).
-- No folder sizes and no content search (yet - see ROADMAP). Network shares are walked, not journaled: without change
+- **Inside files (1.2)** is a word index, not Everything's content search: only the folders you pick, plain-text / code files
+  under the cap (no PDF / Word / zip contents), words of 2-48 letters / digits / _ (no phrases, no punctuation; `camelCase` and
+  `snake_case` stay one word - type their start), up to 100,000 files. It's refreshed every 30 minutes, not watched, so a file
+  you just saved may need "Update now". The first build of a big folder takes a while at background priority.
+- No folder sizes (yet - see ROADMAP). Network shares are walked, not journaled: without change
   notifications from the server they're up to 30 minutes behind; a removable drive is walked again each time it's plugged in.
 - `regex:` is much slower than words (it builds each name as a string) and stops after 2 s on a huge index.
 - Memory: ~50 bytes per entry (about 80 MB for 1.6 million) - closer to Everything, which is still leaner.
@@ -238,8 +268,8 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 ```powershell
 .\build.ps1          # HallowFind.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\FindTests.exe
-tests\FindTests.exe  # 264 checks, ~15 s (includes the 1.5 M entry timing and the 1.0 -> 1.1 memory / path: measurements)
-HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (19 per look)
+tests\FindTests.exe  # 319 checks, ~20 s (includes the 1.5 M entry timing and the 1.0 -> 1.1 memory / path: measurements)
+HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (24 per look)
 HallowFind.exe --in "<folder>" [text]          # the search bar scoped to one folder
 HallowFind.exe --time-walk C: <temp folder>    # developer timing: walks one drive read-only, writes numbers only, deletes its index copy
 ```
@@ -249,7 +279,8 @@ mutex, registers no hotkey, shows no tray icon, never checks for updates, and **
 writes requests down - Delete / Properties / Open with / Copy file / Open in Hallow Files too); Hallow apps are made up
 (`FakeFamilyLink`), drives are made up (`FakeDrives`: "USB sticks" and "network shares" are folders inside the test folder).
 The real `IFileOperation` delete is only exercised on temp files in the test folder (without the Recycle Bin), and refuses any
-path outside the test folder in test mode. Tests delete every file and folder they make by name - never a recursive delete. Icons: `tools\gen-icons.ps1` copies Font Awesome Free path data from the sibling apps' `Icons.g.cs` (nothing
+path outside the test folder in test mode. 1.2's tests (`tests\FindTests12.cs`) build the inside-files index from files in the
+test folder only (content.bin and history.json are written there and deleted). Tests delete every file and folder they make by name - never a recursive delete. Icons: `tools\gen-icons.ps1` copies Font Awesome Free path data from the sibling apps' `Icons.g.cs` (nothing
 downloaded); `tools\make-icon.ps1` draws `src\hallow.ico`.
 
 Icons: Font Awesome Free 7.3.1 by Fonticons, Inc. - CC BY 4.0 (`FontAwesome-LICENSE.txt`).

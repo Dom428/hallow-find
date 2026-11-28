@@ -57,6 +57,11 @@ namespace HallowFind
         [DataMember] public List<KnownDrive> Removable;         // USB sticks / SD cards you switched on (by volume serial), indexed while plugged in
         [DataMember] public List<string> NetworkShares;         // \\server\share or a mapped letter you added
         [DataMember] public int NetworkRefreshMinutes = 30;     // network shares are walked again this often
+        // ---- 1.2
+        [DataMember] public bool ContentOn;                      // search inside files (opt-in)
+        [DataMember] public List<string> ContentFolders;         // the folders whose text files are read
+        [DataMember] public int ContentMaxKb = 1024;             // files bigger than this are left out (256 / 1024 / 4096)
+        [DataMember] public bool RememberOpened = true;          // recent files / frequent folders (local history.json)
         // ---- family
         [DataMember] public bool UseHallowIcon = true;
         [DataMember] public bool UseHallowAccent = true;
@@ -65,7 +70,7 @@ namespace HallowFind
         [DataMember] public string LastCrashShown;
         [DataMember] public bool TrayHintShown;
 
-        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; NetworkRefreshMinutes = 30; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
+        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; NetworkRefreshMinutes = 30; ContentMaxKb = 1024; RememberOpened = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
 
         public void Fix()
         {
@@ -75,6 +80,9 @@ namespace HallowFind
             if (TestRoots == null) TestRoots = new List<string>();
             if (Removable == null) Removable = new List<KnownDrive>();
             if (NetworkShares == null) NetworkShares = new List<string>();
+            if (ContentFolders == null) ContentFolders = new List<string>();
+            ContentFolders = ContentFolders.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim().TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (ContentMaxKb != 256 && ContentMaxKb != 4096) ContentMaxKb = 1024;
             Removable = Removable.Where(d => d != null && !string.IsNullOrEmpty(d.Id)).GroupBy(d => d.Id, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
             NetworkShares = NetworkShares.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim().TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             NetworkRefreshMinutes = Math.Max(5, Math.Min(1440, NetworkRefreshMinutes <= 0 ? 30 : NetworkRefreshMinutes));

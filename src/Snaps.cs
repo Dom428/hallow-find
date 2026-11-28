@@ -24,6 +24,9 @@ namespace HallowFind
                 var p = c.MakePopup(); p.Sync = true;
                 Action<string, string> shot = (text, name) => { p.Text = text; p.Run(); Snap.Save(p, Path.Combine(dir, "popup-" + name + "-" + look + ".png"), p.Width, 0); };
                 shot("", "empty");
+                // 1.2: inside files, and a pinned result on top of a search
+                shot("content: invoice total", "content");
+                shot("budget", "pinned");
                 shot("back", "results");
                 shot("2 * (3 + 4)^2 / 7", "calculator");
                 shot("10 km to mi", "units");
@@ -38,13 +41,14 @@ namespace HallowFind
                 p.Scope = @"C:\Users\Alex\Documents"; shot("", "scoped"); shot("invoice", "scoped-search"); p.Scope = null;
                 p.PreviewOn = true;
                 shot("website\\readme.md", "preview-text");
+                shot("server.cs", "preview-longlines");
                 shot("aurora", "preview-image");
                 shot("invoices", "preview-folder");
                 p.PreviewOn = false;
                 p.Close();
 
                 var mw = new MainWindow(c);
-                foreach (var page in new[] { "index", "settings", "tips" })
+                foreach (var page in new[] { "index", "content", "settings", "tips" })
                 {
                     mw.Go(page);
                     Snap.Save(mw, Path.Combine(dir, "main-" + page + "-" + look + ".png"), 900, 0);
@@ -68,7 +72,8 @@ namespace HallowFind
             if (dir) return p;
             var ext = Path.GetExtension(path).ToLowerInvariant();
             p.Size = ext == ".jpg" ? 4200000 : 3400;
-            if (ext == ".md") p.Lines = new List<string> { "# website", "", "A small personal site - plain HTML, CSS and a little", "JavaScript. No build step.", "", "## Run it", "", "    npx serve src", "", "## Folders", "", "- src/      the pages and app.js", "- assets/   pictures and fonts", "", "## Notes", "", "Back button styles live in back-button.css." };
+            if (ext == ".cs") p.Lines = new List<string> { "// back-end/server.cs - a tiny HTTP server for the website project (long lines on purpose: 1.2 wraps them instead of cutting them off)", "using System; using System.Net; using System.Text; using System.Threading.Tasks; using System.Collections.Generic;", "", "static readonly Dictionary<string, string> Types = new Dictionary<string, string> { { \".html\", \"text/html\" }, { \".css\", \"text/css\" }, { \".js\", \"application/javascript\" } };", "", "public static async Task Serve(HttpListener l) { while (true) { var ctx = await l.GetContextAsync(); Respond(ctx); } }" };
+            else if (ext == ".md") p.Lines = new List<string> { "# website", "", "A small personal site - plain HTML, CSS and a little", "JavaScript. No build step.", "", "## Run it", "", "    npx serve src", "", "## Folders", "", "- src/      the pages and app.js", "- assets/   pictures and fonts", "", "## Notes", "", "Back button styles live in back-button.css." };
             else if (Preview.ImageExts.Contains(ext)) p.Image = MadeUpPicture();
             return p;
         }
@@ -107,6 +112,28 @@ namespace HallowFind
             c.S.Apps["app:visual studio code"] = new AppUse { Count = 30, Last = now - 120 };
             c.S.Apps["app:photos"] = new AppUse { Count = 3, Last = now - 2000 };
             c.S.Apps["app:terminal"] = new AppUse { Count = 8, Last = now - 600 };
+            // 1.2: made-up history, pins and an inside-files index (memory only; existence is checked against the made-up index)
+            c.Searcher.FileExists = p => { var id = sample.Find(p); return id >= 0 && !sample.IsDir(id); };
+            c.Searcher.DirExists = p => { var id = sample.Find(p); return id >= 0 && sample.IsDir(id); };
+            c.Searcher.RecentRoots = () => new List<string> { @"C:\Users\Alex\Documents", @"C:\Users\Alex\Downloads" };
+            c.S.RememberOpened = true;
+            c.History.Note(@"C:\Users\Alex\Projects\website\README.md", false, now - 50); c.History.Note(@"C:\Users\Alex\Projects\website\README.md", false, now - 45);
+            c.History.Note(@"C:\Users\Alex\Documents\Invoices\invoice-1041.pdf", false, now - 300);
+            c.History.Note(@"C:\Users\Alex\Projects\back-end", true, now - 200); c.History.Note(@"C:\Users\Alex\Projects\back-end", true, now - 100); c.History.Note(@"C:\Users\Alex\Projects\back-end\server.cs", false, now - 90);
+            c.History.Note(@"C:\Users\Alex\Pictures\Backgrounds", true, now - 2000); c.History.Note(@"C:\Users\Alex\Pictures\Backgrounds", true, now - 1000);
+            c.History.Data.Pins.Add(new Pin { Kind = "file", Title = "Budget 2026.xlsx", Path = @"C:\Users\Alex\Documents\Budget 2026.xlsx", Target = @"C:\Users\Alex\Documents\Budget 2026.xlsx", Added = now - 5000 });
+            c.History.Data.Pins.Add(new Pin { Kind = "folder", Title = "website", Path = @"C:\Users\Alex\Projects\website", Target = @"C:\Users\Alex\Projects\website", Added = now - 4000 });
+            c.History.Data.Pins.Add(new Pin { Kind = "app", Title = "Visual Studio Code", AppId = "app:visual studio code", Added = now - 3000 });
+            c.S.ContentOn = true; c.S.ContentFolders.Add(@"C:\Users\Alex\Documents"); c.S.ContentFolders.Add(@"C:\Users\Alex\Projects");
+            var ci = new ContentIndex { BuiltUtc = When.ToUniversalTime().AddMinutes(-12), Folders = c.S.ContentFolders.ToList() };
+            Action<string, string, long> cf = (path, text, ago) => ci.Files.Add(new ContentFile { Path = path, Size = text.Length, MTicks = When.ToUniversalTime().AddMinutes(-ago).Ticks, Words = ContentIndex.Tokenize(text).Select(ci.Id).ToArray() });
+            cf(@"C:\Users\Alex\Documents\Notes\freelance.md", "Invoice total for October: 2,450 EUR - send the invoice to the client by Friday", 300);
+            cf(@"C:\Users\Alex\Projects\back-end\billing.cs", "decimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(l => l.Total); }  // invoice total with tax", 1200);
+            cf(@"C:\Users\Alex\Documents\Notes\todo.txt", "renew the domain; check the invoice total from the hosting company", 4000);
+            cf(@"C:\Users\Alex\Projects\website\src\app.js", "const total = items.reduce((a, b) => a + b.price, 0);", 60);
+            ci.Seal(); c.Content.Live = ci; c.Content.State = "ready";
+            var snips = new Dictionary<string, string> { { "freelance.md", "line 3:  Invoice total for October: 2,450 EUR - send the invoice to the…" }, { "billing.cs", "line 41:  decimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(…" }, { "todo.txt", "line 2:  check the invoice total from the hosting company" } };
+            c.Searcher.Snippet = (p, w, max) => { string s; return snips.TryGetValue(Path.GetFileName(p), out s) ? s : null; };
             return c;
         }
     }

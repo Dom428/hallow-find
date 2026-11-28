@@ -18,8 +18,9 @@ namespace HallowFind
     {
         readonly Controller c;
         public string Page = "index";
-        static readonly string[] Pages = { "index", "settings", "tips" };
-        static readonly string[] PageNames = { "Index", "Settings", "Search tips" };
+        static readonly string[] Pages = { "index", "content", "settings", "tips" };
+        static readonly string[] PageNames = { "Index", "Inside files", "Settings", "Search tips" };
+        TextBlock contentLine;
         ContentControl body; StackPanel nav;
         TextBlock stateLine, countLine, memLine; Border progressFill, progressTrack; TextBox keyBox; TextBlock keyNote;
         readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -73,11 +74,12 @@ namespace HallowFind
             if (body == null) return;
             if (IsVisible && Keyboard.FocusedElement is TextBox) { RefreshValues(); return; }
             foreach (var b in nav.Children.OfType<ToggleButton>()) b.IsChecked = (string)b.Tag == Page;
-            stateLine = countLine = memLine = null; progressFill = progressTrack = null; keyBox = null; keyNote = null;
+            stateLine = countLine = memLine = contentLine = null; progressFill = progressTrack = null; keyBox = null; keyNote = null;
             var sp = new StackPanel { Margin = new Thickness(26, 20, 26, 26) };
             switch (Page)
             {
                 case "settings": SettingsPage(sp); break;
+                case "content": ContentPage(sp); break;
                 case "tips": TipsPage(sp); break;
                 default: IndexPage(sp); break;
             }
@@ -201,7 +203,48 @@ namespace HallowFind
                 progressFill.HorizontalAlignment = HorizontalAlignment.Left;
             }
             if (memLine != null) memLine.Text = c.IndexDetails();
+            if (contentLine != null) contentLine.Text = c.ContentStatus();
             if (keyNote != null) FillKey();
+        }
+
+        // ================================================================ 1.2: search inside files
+        void ContentPage(StackPanel sp)
+        {
+            H1("Inside files", "Find a text file by the words in it: type content: and the words in the search bar. Only in the folders you pick, and only plain-text and code files.", sp);
+            var s = c.S;
+            var on = new StackPanel(); on.Children.Add(Ui.Label("SEARCH INSIDE FILES"));
+            on.Children.Add(Ui.Switch("Search inside the text files in the folders below (content: in the search bar)", s.ContentOn, v => { c.SetContentOn(v); Refresh(); }));
+            contentLine = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) }; on.Children.Add(contentLine);
+            var btns = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+            var upd = Ui.Btn("Update now", "Look for new and changed files now (it also does by itself every 30 minutes)", () => { c.Content.Refresh(); RefreshValues(); }); upd.Margin = new Thickness(0, 0, 8, 0); upd.IsEnabled = s.ContentOn; btns.Children.Add(upd);
+            on.Children.Add(btns);
+            sp.Children.Add(Ui.Card(on));
+
+            var fl = new StackPanel(); fl.Children.Add(Ui.Label("FOLDERS"));
+            if (s.ContentFolders.Count == 0) fl.Children.Add(Ui.Small("None yet. Add the folders whose text files you want to search - a projects folder, your notes, Documents."));
+            foreach (var p in s.ContentFolders.ToList())
+            {
+                var path = p; var line = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                var rm = Ui.IconBtn("Remove", "Stop reading this folder (its words leave the index at the next update)", () => { c.RemoveContentFolder(path); Refresh(); }); rm.Content = "Remove"; DockPanel.SetDock(rm, Dock.Right); line.Children.Add(rm);
+                var ic = Icons.Make("folder", 13, Ui.Res("Muted")); ic.Margin = new Thickness(0, 0, 8, 0); ic.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(ic, Dock.Left); line.Children.Add(ic);
+                line.Children.Add(new TextBlock { Text = path, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                fl.Children.Add(line);
+            }
+            var add = Ui.Btn("Add a folder...", "Pick a folder whose text files are searched", () =>
+            {
+                string pick; using (var d = new System.Windows.Forms.FolderBrowserDialog { Description = "Search inside the text files in this folder", ShowNewFolderButton = false }) pick = d.ShowDialog() == System.Windows.Forms.DialogResult.OK ? d.SelectedPath : null;
+                if (pick != null) { var err = c.AddContentFolder(pick); if (err != null) MessageBox.Show(this, err, "Hallow Find"); Refresh(); }
+            });
+            add.HorizontalAlignment = HorizontalAlignment.Left; add.Margin = new Thickness(0, 8, 0, 0); fl.Children.Add(add);
+            var cap = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+            cap.Children.Add(new TextBlock { Text = "Largest file", VerticalAlignment = VerticalAlignment.Center, Width = 110 });
+            var caps = new[] { 256, 1024, 4096 };
+            var cb = new ComboBox { Style = Ui.St("Combo"), Width = 160, ItemsSource = new[] { "256 KB", "1 MB", "4 MB" }, SelectedIndex = Math.Max(0, Array.IndexOf(caps, s.ContentMaxKb)) };
+            cb.SelectionChanged += (o, e) => c.SetContentMax(caps[Math.Max(0, cb.SelectedIndex)]);
+            cap.Children.Add(cb); fl.Children.Add(cap);
+            fl.Children.Add(Ui.Small("Read: " + string.Join(" ", PreviewText.Exts.Where(x => x != ".env").OrderBy(x => x)) + ". Never .env files; never node_modules, .git, bin, obj and the like; bigger files are left out."));
+            sp.Children.Add(Ui.Card(fl));
+            sp.Children.Add(Note("Built on this PC in Windows' background mode (lowest CPU and disk priority), and it waits while a game or a full-screen app runs; only files that changed are read again. The word index is kept in %LOCALAPPDATA%\\HallowFind\\content.bin, encrypted for your Windows account (DPAPI) - never synced or sent, never over the Hallow pipe. Turning this off deletes it.", "shield-halved", false));
         }
 
         // ================================================================ settings
@@ -220,6 +263,14 @@ namespace HallowFind
             hk.Children.Add(Ui.Small("Click the box and press the keys you want; Backspace = no hotkey. Windows' own Win+ keys are refused. The tray icon (or Hallow Hub's) also opens the search bar."));
             hk.Children.Add(Ui.Switch("Show a preview of the selected file on the right (Ctrl+P in the search bar)", s.Preview, v => { s.Preview = v; s.Save(); c.ApplyPreview(); }));
             hk.Children.Add(Ui.Small("Off by default to keep the bar fast. Only the selected file is read: a thumbnail for pictures, videos and PDFs (Windows' own), the first lines of text files, size and dates."));
+            // 1.2: recent files / frequent folders / pins
+            hk.Children.Add(Ui.Switch("Remember the files and folders I open from the search bar (\"Recent files\" and \"Frequent folders\" when the box is empty)", s.RememberOpened, v => { s.RememberOpened = v; s.Save(); c.WriteStatus(false); }));
+            var hr = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var clr = Ui.Btn("Clear the history", "Forget the files and folders opened from the search bar (pins stay)", () => { c.History.ClearOpened(); MessageBox.Show(this, "Done - recent files and frequent folders are forgotten.", "Hallow Find"); }); clr.Margin = new Thickness(0, 0, 8, 0); hr.Children.Add(clr);
+            var pins = c.History.Pins.Count;
+            var unp = Ui.Btn("Unpin all (" + pins + ")", "Remove every pin", () => { foreach (var p in c.History.Pins) c.History.Data.Pins.Remove(c.History.Data.Pins.First(x => x.Key == p.Key)); c.History.Save(); Refresh(); }); unp.IsEnabled = pins > 0; hr.Children.Add(unp);
+            hk.Children.Add(hr);
+            hk.Children.Add(Ui.Small("Kept only on this PC, next to the index (%LOCALAPPDATA%\\HallowFind\\history.json). Recent files are topped up with the newest files in Desktop, Documents and Downloads from the index. Pin any file, folder, app or settings page with Ctrl+Shift+P (or right-click) - pins come first."));
             sp.Children.Add(Ui.Card(hk));
             FillKey();
 
@@ -313,7 +364,8 @@ namespace HallowFind
                 new[] { "modified:today   dm:week", "today, yesterday, week, month, year" },
                 new[] { "modified:>2025-01-01   dm:2024", "after a date; a year; a month (2025-03)" },
                 new[] { "regex:^img_\\d{4}   regex:\"a b\"", "a regular expression on the name (any case; quote it when it has spaces). Stopped after 2 s" },
-                new[] { "HallowFind.exe --in \"<folder>\"", "the search bar for just that folder (Hallow Files' \"Open in Hallow Find\"); Backspace searches everywhere" } }));
+                new[] { "HallowFind.exe --in \"<folder>\"", "the search bar for just that folder (Hallow Files' \"Open in Hallow Find\"); Backspace searches everywhere" },
+                new[] { "content: invoice 2025", "1.2: inside the text files of the folders you picked (Inside files page) - every word, the last one may be the start of a word" } }));
             sp.Children.Add(table("EVERYTHING ELSE", new[] {
                 new[] { "= 2 * (3 + 4)^2", "a sum (Enter copies the answer); \"=\" only shows the calculator" },
                 new[] { "200 + 15%   15% of 80", "percentages" },
@@ -332,6 +384,7 @@ namespace HallowFind
                 new[] { "Delete", "move it to the Recycle Bin (asks first; the caret must be at the end of the box)" },
                 new[] { "right-click   menu key", "Open with..., Open in Hallow Files and the rest" },
                 new[] { "Ctrl+P", "show / hide the preview pane" },
+                new[] { "Ctrl+Shift+P", "pin the result to the top (again: unpin) - pins come first, also when the box is empty" },
                 new[] { "Esc", "close" } }));
         }
     }

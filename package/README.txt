@@ -1,9 +1,18 @@
-HALLOW FIND 1.1 - instant search for Windows 11
+HALLOW FIND 1.2 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+NEW IN 1.2
+- Search inside files: Settings > Inside files - turn it on, pick folders, then type  content: invoice 2025  in the search
+  bar. Only text and code files (never .env), up to 1 MB each by default; the word index is encrypted for your Windows account,
+  built at background priority and paused while you play.
+- The empty search bar shows your pins, recent apps, recent files and frequent folders (kept only on this PC; can be
+  switched off and cleared in Settings).
+- Pin any result to the top: Ctrl+Shift+P (or right-click > Pin to the top).
+- Fixed: long lines in the text preview are wrapped instead of cut off.
 
 NEW IN 1.1
 - Search one folder: HallowFind.exe --in "C:\some\folder" (Hallow Files' "Open in Hallow Find" uses this). Backspace in the

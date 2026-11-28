@@ -60,6 +60,7 @@ namespace HallowFind.Tests
                 ResultActions();
                 PipeAndStatus();
                 RemovableAndNetwork();
+                Tests12.All(Ok);   // tests\FindTests12.cs (1.2)
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -843,7 +844,7 @@ namespace HallowFind.Tests
             var texts = Texts(p.Content as DependencyObject);
             Ok(texts.Any(t => t.Contains("8 of ")) && texts.Contains("backup-2026-11-27.zip"), "rows and the \"8 of N\" count are drawn");
             p.Text = ""; p.Run();
-            Ok(Texts(p.Content as DependencyObject).Contains("RECENT APPS") && Texts(p.Content as DependencyObject).Contains("TRY"), "empty bar: recent apps and tips");
+            Ok(Texts(p.Content as DependencyObject).Contains("RECENT APPS") && Texts(p.Content as DependencyObject).Contains("PINNED"), "empty bar: pins and recent apps (1.2: the tips only show while the bar has little else)");
             // 1.1: scoped (--in) and the preview pane
             p.Scope = @"C:\Users\Alex\Documents"; p.Text = ""; p.Run();
             var stexts = Texts(p.Content as DependencyObject);
