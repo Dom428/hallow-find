@@ -1,9 +1,16 @@
-HALLOW FIND 1.3 - instant search for Windows 11
+HALLOW FIND 1.4 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+NEW IN 1.4
+- Search inside files now reads Word, Excel, PowerPoint (.docx .xlsx .pptx) and PDF text too - nothing new to install,
+  no macros run. Not read: encrypted or scanned PDFs, old .doc / .xls.
+- Saved searches: type a search, press Ctrl+S, name it. They show on the empty search bar and on the new Saved searches
+  page in Settings (run, pin, delete - delete asks first).
+- Recent searches on the empty bar (Settings: "Remember my searches", "Clear recent searches").
 
 NEW IN 1.3
 - A cleaner, calmer look matching Hallow Hub, in light and dark: quiet result rows whose actions (open the folder, copy the

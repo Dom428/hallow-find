@@ -62,6 +62,8 @@ namespace HallowFind
         [DataMember] public List<string> ContentFolders;         // the folders whose text files are read
         [DataMember] public int ContentMaxKb = 1024;             // files bigger than this are left out (256 / 1024 / 4096)
         [DataMember] public bool RememberOpened = true;          // recent files / frequent folders (local history.json)
+        // ---- 1.4
+        [DataMember] public bool RememberSearches = true;        // recent searches on the empty bar (local history.json; saved searches always stay)
         // ---- family
         [DataMember] public bool UseHallowIcon = true;
         [DataMember] public bool UseHallowAccent = true;
@@ -70,7 +72,7 @@ namespace HallowFind
         [DataMember] public string LastCrashShown;
         [DataMember] public bool TrayHintShown;
 
-        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; NetworkRefreshMinutes = 30; ContentMaxKb = 1024; RememberOpened = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
+        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; NetworkRefreshMinutes = 30; ContentMaxKb = 1024; RememberOpened = true; RememberSearches = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
 
         public void Fix()
         {

@@ -18,8 +18,9 @@ namespace HallowFind
     {
         readonly Controller c;
         public string Page = "index";
-        static readonly string[] Pages = { "index", "content", "settings", "tips" };
-        static readonly string[] PageNames = { "Index", "Inside files", "Settings", "Search tips" };
+        static readonly string[] Pages = { "index", "content", "saved", "settings", "tips" };
+        static readonly string[] PageNames = { "Index", "Inside files", "Saved searches", "Settings", "Search tips" };
+        public Func<string, bool> Confirm;   // 1.4: tests answer the "delete?" questions (null = a message box)
         TextBlock contentLine;
         ContentControl body; StackPanel nav;
         TextBlock stateLine, countLine, memLine; Border progressFill, progressTrack; TextBox keyBox; TextBlock keyNote;
@@ -106,6 +107,7 @@ namespace HallowFind
             {
                 case "settings": SettingsPage(sp); break;
                 case "content": ContentPage(sp); break;
+                case "saved": SavedPage(sp); break;
                 case "tips": TipsPage(sp); break;
                 default: IndexPage(sp); break;
             }
@@ -246,7 +248,7 @@ namespace HallowFind
         // ================================================================ 1.2: search inside files
         void ContentPage(StackPanel sp)
         {
-            H1("Inside files", "Find a text file by the words in it: type content: and the words in the search bar. Only in the folders you pick, and only plain-text and code files.", sp);
+            H1("Inside files", "Find a file by the words in it: type content: and the words in the search bar. Only in the folders you pick - plain-text and code files, and Word, Excel, PowerPoint and PDF documents.", sp);
             var s = c.S;
             var on = new StackPanel(); on.Children.Add(Ui.Label("SEARCH INSIDE FILES"));
             on.Children.Add(Ui.Switch("Search inside the text files in the folders below (content: in the search bar)", s.ContentOn, v => { c.SetContentOn(v); Refresh(); }));
@@ -276,8 +278,115 @@ namespace HallowFind
             cb.SelectionChanged += (o, e) => c.SetContentMax(caps[Math.Max(0, cb.SelectedIndex)]);
             cap.Children.Add(cb); fl.Children.Add(cap);
             fl.Children.Add(Ui.Small("Read: " + string.Join(" ", PreviewText.Exts.Where(x => x != ".env").OrderBy(x => x)) + ". Never .env files; never node_modules, .git, bin, obj and the like; bigger files are left out."));
+            // 1.4: documents
+            fl.Children.Add(Ui.Small("Documents: .docx .xlsx .pptx (their text, sheets' cells, slides and notes) and .pdf (the text of ordinary PDFs - not scanned pages or password-protected files), up to " + DocText.SizeFactor + " times the size above since they're compressed. Read by Hallow Find itself: no macros run, nothing is opened in Office."));
             sp.Children.Add(Ui.Card(fl));
             sp.Children.Add(Note("Built on this PC in Windows' background mode (lowest CPU and disk priority), and it waits while a game or a full-screen app runs; only files that changed are read again. The word index is kept in %LOCALAPPDATA%\\HallowFind\\content.bin, encrypted for your Windows account (DPAPI) - never synced or sent, never over the Hallow pipe. Turning this off deletes it.", "shield-halved", false));
+        }
+
+        // ================================================================ 1.4: saved searches
+        TextBox savedName, savedQuery; TextBlock savedNote;
+        bool Ask(string q) { return Confirm != null ? Confirm(q) : MessageBox.Show(this, q, "Hallow Find", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes; }
+        public string AddSaved(string name, string query)
+        {
+            var err = c.SaveSearch(name, query, null);
+            if (err == null) { Refresh(); return null; }
+            if (savedNote != null) { savedNote.Text = err; savedNote.Foreground = Pal.B("#FFB060"); }
+            return err;
+        }
+        public bool DeleteSaved(string name)
+        {
+            if (!Ask("Delete the saved search \"" + name + "\"?\n\nIt's deleted for good - this can't be undone (the files it finds aren't touched).")) return false;
+            c.DeleteSaved(name); Refresh(); return true;
+        }
+        public bool ClearRecentSearches()
+        {
+            if (!Ask("Forget all your recent searches?\n\nThey're deleted for good - this can't be undone. Saved searches stay.")) return false;
+            c.History.ClearSearches(); Refresh(); return true;
+        }
+        void SavedPage(StackPanel sp)
+        {
+            H1("Saved searches", "Give a search a name - its words, filters and folder - and run it again in one click. Kept on this PC; pin the ones you use most.", sp);
+            var saved = c.History.Saved;
+            var ls = new StackPanel(); ls.Children.Add(Ui.Label("SAVED SEARCHES" + (saved.Count > 0 ? "  ·  " + saved.Count : "")));
+            if (saved.Count == 0) ls.Children.Add(Ui.Small("None yet. In the search bar, type a search and press Ctrl+S (or the bookmark at the end of the box) - or add one below."));
+            foreach (var s in saved) ls.Children.Add(SavedRow(s));
+            if (saved.Count > 0) ls.Children.Add(Ui.Small("They show when the search bar is empty (pinned ones first) and when you type their name. Enter runs one."));
+            sp.Children.Add(Ui.Card(ls));
+
+            var add = new StackPanel(); add.Children.Add(Ui.Label("ADD ONE"));
+            Func<string, string, TextBox> field = (label, tip) =>
+            {
+                var row = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+                var l = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Width = 110 }; DockPanel.SetDock(l, Dock.Left); row.Children.Add(l);
+                var tb = new TextBox { Style = Ui.St("Field"), ToolTip = tip }; row.Children.Add(tb);
+                add.Children.Add(row); return tb;
+            };
+            savedName = field("Name", "What to call it - e.g. This month's invoices"); savedName.MaxLength = History.MaxName;
+            savedQuery = field("Search", "Exactly what you'd type in the search bar - e.g. ext:pdf invoice dm:month");
+            var btns = new DockPanel { Margin = new Thickness(110, 2, 0, 0) };
+            var save = Ui.Btn("Save", "Save this search", () => AddSaved(savedName.Text, savedQuery.Text)); save.Margin = new Thickness(0, 0, 10, 0); DockPanel.SetDock(save, Dock.Left); btns.Children.Add(save);
+            savedNote = new TextBlock { FontSize = 11.5, Foreground = Ui.Res("Muted"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Text = "Filters work too: ext:, size:, dm:, in:, folder:, content: ..." };
+            btns.Children.Add(savedNote);
+            add.Children.Add(btns);
+            sp.Children.Add(Ui.Card(add));
+
+            var rc = new StackPanel(); rc.Children.Add(Ui.Label("RECENT SEARCHES"));
+            if (!c.S.RememberSearches) rc.Children.Add(Ui.Small("Off - switch \"Remember my searches\" on in Settings."));
+            else
+            {
+                var recent = c.History.RecentSearches(History.MaxSearches);
+                if (recent.Count == 0) rc.Children.Add(Ui.Small("None yet. A search goes here when you open one of its results."));
+                foreach (var x in recent)
+                {
+                    var item = x;
+                    var row = ListRow("clock-rotate-left", item.Text + (item.Scope == null ? "" : "   (in " + Path.GetFileName(item.Scope) + ")"), "Forget this search", () => { c.History.ForgetSearch(item.Text, item.Scope); Refresh(); });
+                    var dock = row.Child as DockPanel;
+                    if (dock != null)
+                    {
+                        var keep = Ui.GhostIcon("bookmark", "Save it - fills in the fields above", () => { if (savedQuery != null) { savedQuery.Text = item.Text; savedName.Text = item.Text.Length > History.MaxName ? item.Text.Substring(0, History.MaxName) : item.Text; savedName.Focus(); savedName.SelectAll(); } });
+                        keep.Opacity = 0; keep.Tag = "Remove"; DockPanel.SetDock(keep, Dock.Right); dock.Children.Insert(1, keep);
+                        Action show = () => keep.Opacity = row.IsMouseOver || row.IsKeyboardFocusWithin ? 1 : 0;
+                        row.MouseEnter += (s, e) => show(); row.MouseLeave += (s, e) => show(); row.IsKeyboardFocusWithinChanged += (s, e) => show();
+                    }
+                    rc.Children.Add(row);
+                }
+                var clr = Ui.Ghost("Clear recent searches", "Forget them all (asks first)", () => ClearRecentSearches()); clr.HorizontalAlignment = HorizontalAlignment.Left; clr.Margin = new Thickness(-10, 6, 0, 0); clr.IsEnabled = recent.Count > 0;
+                rc.Children.Add(clr);
+            }
+            sp.Children.Add(Ui.Card(rc));
+            sp.Children.Add(Note("Saved and recent searches are kept only on this PC, next to the index (%LOCALAPPDATA%\\HallowFind\\history.json) - never synced, never over the Hallow pipe (other Hallow apps only see how many you've saved).", "shield-halved", false));
+        }
+        // a saved search: its name, the search under it; Run, Pin and Delete show under the mouse (and with the keyboard)
+        Border SavedRow(SavedSearch s)
+        {
+            var row = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 5, 2, 5), Margin = new Thickness(-8, 0, -8, 0), Background = Brushes.Transparent, MinHeight = 44, Tag = "row" };
+            var line = new DockPanel();
+            var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
+            var run = Ui.GhostIcon("magnifying-glass", "Run it in the search bar", () => c.RunSaved(s));
+            var pin = Ui.GhostIcon("thumbtack", s.Pinned ? "Unpin" : "Pin to the top", () => { c.PinSaved(s.Name); Refresh(); });
+            var del = Ui.GhostIcon("trash-can", "Delete this saved search (asks first)", () => DeleteSaved(s.Name));
+            acts.Children.Add(run); acts.Children.Add(pin); acts.Children.Add(del);
+            DockPanel.SetDock(acts, Dock.Right); line.Children.Add(acts);
+            var ic = Icons.Make(s.Pinned ? "thumbtack" : "bookmark", 13, s.Pinned ? Accent.Brush : Ui.Res("Muted")); ic.Margin = new Thickness(0, 0, 12, 0); ic.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(ic, Dock.Left); line.Children.Add(ic);
+            var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            texts.Children.Add(new TextBlock { Text = s.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            texts.Children.Add(new TextBlock { Text = s.Query + (s.Scope == null ? "" : "   ·   in " + s.Scope), FontSize = 11.5, Foreground = Ui.Res("Muted"), FontFamily = new FontFamily("Cascadia Mono, Consolas"), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = s.Query });
+            line.Children.Add(texts);
+            row.Child = line;
+            Action show = () => { bool on = row.IsMouseOver || row.IsKeyboardFocusWithin; row.Background = on ? Ui.Res("PanelHi") : Brushes.Transparent; acts.Opacity = on ? 1 : 0; };
+            row.MouseEnter += (o, e) => show(); row.MouseLeave += (o, e) => show(); row.IsKeyboardFocusWithinChanged += (o, e) => show();
+            row.MouseLeftButtonUp += (o, e) => { if (e.ClickCount == 1 && !(e.OriginalSource is DependencyObject && FindButton((DependencyObject)e.OriginalSource, row))) c.RunSaved(s); };
+            return row;
+        }
+        static bool FindButton(DependencyObject d, DependencyObject stop) { while (d != null && d != stop) { if (d is ButtonBase) return true; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d); } return false; }
+        // --snap: a row's actions as they look under the mouse
+        public void SnapHoverFirstSaved()
+        {
+            var sp = body == null ? null : body.Content as StackPanel; if (sp == null) return;
+            var card = sp.Children.OfType<Border>().FirstOrDefault(); var inner = card == null ? null : card.Child as StackPanel; if (inner == null) return;
+            var row = inner.Children.OfType<Border>().FirstOrDefault(b => (b.Tag as string) == "row"); if (row == null) return;
+            row.Background = Ui.Res("PanelHi"); var d = row.Child as DockPanel; if (d != null) foreach (var x in d.Children.OfType<StackPanel>()) x.Opacity = 1;
         }
 
         // ================================================================ settings
@@ -303,6 +412,9 @@ namespace HallowFind
             var pins = c.History.Pins.Count;
             var unp = Ui.Ghost("Unpin all (" + pins + ")", "Remove every pin", () => { foreach (var p in c.History.Pins) c.History.Data.Pins.Remove(c.History.Data.Pins.First(x => x.Key == p.Key)); c.History.Save(); Refresh(); }); unp.IsEnabled = pins > 0; hr.Children.Add(unp);
             hk.Children.Add(hr);
+            // 1.4: recent searches
+            hk.Children.Add(Ui.Switch("Remember my searches (\"Recent searches\" when the box is empty - a search counts when you open one of its results)", s.RememberSearches, v => { s.RememberSearches = v; s.Save(); c.WriteStatus(false); }));
+            hk.Children.Add(Ui.Small("Saved searches always stay - manage them on the Saved searches page."));
             hk.Children.Add(Ui.Small("Kept only on this PC, next to the index (%LOCALAPPDATA%\\HallowFind\\history.json). Recent files are topped up with the newest files in Desktop, Documents and Downloads from the index. Pin any file, folder, app or settings page with Ctrl+Shift+P (or right-click) - pins come first."));
             sp.Children.Add(Ui.Card(hk));
             FillKey();
@@ -418,6 +530,7 @@ namespace HallowFind
                 new[] { "right-click   menu key", "Open with..., Open in Hallow Files and the rest" },
                 new[] { "Ctrl+P", "show / hide the preview pane" },
                 new[] { "Ctrl+Shift+P", "pin the result to the top (again: unpin) - pins come first, also when the box is empty" },
+                new[] { "Ctrl+S", "save the search under a name (Saved searches) - Enter on a saved or recent search runs it again" },
                 new[] { "Esc", "close" } }));
         }
     }

@@ -24,6 +24,12 @@ namespace HallowFind
                 var p = c.MakePopup(); p.Sync = true;
                 Action<string, string> shot = (text, name) => { p.Text = text; p.Run(); Snap.Save(p, Path.Combine(dir, "popup-" + name + "-" + look + ".png"), p.Width, 0); };
                 shot("", "empty");
+                // 1.4: saving a search (the strip under the box), a saved search found by its name, documents inside files
+                p.Text = "ext:pdf invoice dm:month"; p.Run(); p.ShowSaveBar(p.Text, null); p.SaveName = "This month's invoices";
+                Snap.Save(p, Path.Combine(dir, "popup-save-" + look + ".png"), p.Width, 0); p.CancelSave();
+                shot("receipts", "saved-typed");
+                shot("content: quarterly revenue", "content-docs");
+                p.Text = ""; p.Run(); p.HoverRow(3); Snap.Save(p, Path.Combine(dir, "popup-saved-hover-" + look + ".png"), p.Width, 0); p.HoverRow(-1);
                 // 1.2: inside files, and a pinned result on top of a search
                 shot("content: invoice total", "content");
                 shot("budget", "pinned");
@@ -51,7 +57,7 @@ namespace HallowFind
                 p.Close();
 
                 var mw = new MainWindow(c);
-                foreach (var page in new[] { "index", "content", "settings", "tips" })
+                foreach (var page in new[] { "index", "content", "saved", "settings", "tips" })
                 {
                     mw.Go(page);
                     Snap.Save(mw, Path.Combine(dir, "main-" + page + "-" + look + ".png"), 900, 0);
@@ -59,6 +65,9 @@ namespace HallowFind
                 // 1.3: the narrowest the window goes
                 mw.Go("index"); Snap.Save(mw, Path.Combine(dir, "main-narrow-" + look + ".png"), mw.MinWidth, 760);
                 mw.Go("settings"); Snap.Save(mw, Path.Combine(dir, "main-settings-narrow-" + look + ".png"), mw.MinWidth, 760);
+                // 1.4: saved searches - narrow, and a row under the mouse
+                mw.Go("saved"); Snap.Save(mw, Path.Combine(dir, "main-saved-narrow-" + look + ".png"), mw.MinWidth, 0);
+                mw.Go("saved"); mw.SnapHoverFirstSaved(); Snap.Save(mw, Path.Combine(dir, "main-saved-hover-" + look + ".png"), 900, 0);
                 c.Index.SnapWalking(false, 118402, 190000, "C:");
                 mw.Go("index");
                 Snap.Save(mw, Path.Combine(dir, "main-index-progress-" + look + ".png"), 900, 0);
@@ -137,8 +146,20 @@ namespace HallowFind
             cf(@"C:\Users\Alex\Projects\back-end\billing.cs", "decimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(l => l.Total); }  // invoice total with tax", 1200);
             cf(@"C:\Users\Alex\Documents\Notes\todo.txt", "renew the domain; check the invoice total from the hosting company", 4000);
             cf(@"C:\Users\Alex\Projects\website\src\app.js", "const total = items.reduce((a, b) => a + b.price, 0);", 60);
+            // 1.4: documents in the made-up inside-files index (nothing is read - their "text" is right here)
+            cf(@"C:\Users\Alex\Documents\Work\Quarterly report.docx", "Quarterly report - revenue grew 12% this quarter; the invoice total for the year", 900);
+            cf(@"C:\Users\Alex\Documents\Work\Revenue 2026.xlsx", "Month Revenue Costs January 4200 1800 quarterly total", 2500);
+            cf(@"C:\Users\Alex\Documents\Invoices\invoice-1041.pdf", "Invoice 1041 - website work - total 2,450 EUR - quarterly revenue share", 300);
+            cf(@"C:\Users\Alex\Documents\Work\Kick-off.pptx", "Kick-off - goals for the quarterly revenue review", 6000);
+            // 1.4: made-up saved and recent searches
+            c.History.Data.Saved.Add(new SavedSearch { Name = "This month's invoices", Query = "ext:pdf invoice dm:month", Pinned = true, Added = now - 9000 });
+            c.History.Data.Saved.Add(new SavedSearch { Name = "Big videos", Query = "ext:mp4;mkv;mov size:>1gb", Added = now - 8000, Used = now - 600 });
+            c.History.Data.Saved.Add(new SavedSearch { Name = "Website readmes", Query = "readme", Scope = @"C:\Users\Alex\Projects\website", Added = now - 7000 });
+            c.History.Data.Saved.Add(new SavedSearch { Name = "Receipts this year", Query = "receipt dm:year", Added = now - 6500 });
+            c.S.RememberSearches = true;
+            c.History.NoteSearch("in:projects todo", null, now - 400); c.History.NoteSearch("budget 2026", null, now - 120); c.History.NoteSearch("server.cs", null, now - 30);
             ci.Seal(); c.Content.Live = ci; c.Content.State = "ready";
-            var snips = new Dictionary<string, string> { { "freelance.md", "line 3:  Invoice total for October: 2,450 EUR - send the invoice to the…" }, { "billing.cs", "line 41:  decimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(…" }, { "todo.txt", "line 2:  check the invoice total from the hosting company" } };
+            var snips = new Dictionary<string, string> { { "Quarterly report.docx", "line 1:  Quarterly report - revenue grew 12% this quarter; the invoice…" }, { "Revenue 2026.xlsx", "line 2:  January 4200 1800 quarterly total" }, { "invoice-1041.pdf", "line 1:  Invoice 1041 - website work - total 2,450 EUR - quarterly revenue…" }, { "Kick-off.pptx", "line 3:  goals for the quarterly revenue review" },{ "freelance.md", "line 3:  Invoice total for October: 2,450 EUR - send the invoice to the…" }, { "billing.cs", "line 41:  decimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(…" }, { "todo.txt", "line 2:  check the invoice total from the hosting company" } };
             c.Searcher.Snippet = (p, w, max) => { string s; return snips.TryGetValue(Path.GetFileName(p), out s) ? s : null; };
             return c;
         }

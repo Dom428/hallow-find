@@ -37,6 +37,12 @@ namespace HallowFind
         public Action<bool> PreviewChanged;                  // Ctrl+P (the setting is saved)
         public Func<Result, string> TogglePin;               // 1.2: Ctrl+Shift+P / the menu: pin to the top or unpin (-> a short message)
         public Func<Result, bool> IsPinned = r => false;
+        // 1.4: saved and recent searches
+        public Action<string, string> NoteSearch;            // (text, scope): a result of this search was opened
+        public Func<string, string, string, string> SaveSearch; // (name, text, scope) -> error or null
+        public Func<string, string> DeleteSaved, PinSaved;   // (name) -> a short message
+        public Action<string> UsedSaved;                     // (name): it was run
+        public Action<string, string> ForgetSearch;          // (text, scope): off the recent list
         public bool Sync;                                    // --snap / tests: search (and preview) on the UI thread
         public Action Opened;
         public Action<string> Failed, Done;                  // an action went wrong / worked (a short notice)
@@ -47,6 +53,10 @@ namespace HallowFind
         readonly WrapPanel pills = new WrapPanel();
         readonly ScrollViewer sv = new ScrollViewer();
         readonly Border statusIconHost = new Border(), scopeChip = new Border(), previewHost = new Border();
+        readonly Border saveBar = new Border { Visibility = Visibility.Collapsed };   // 1.4: "Save this search as [name]"
+        readonly TextBox saveName = new TextBox();
+        readonly TextBlock saveError = new TextBlock();
+        Button saveButton; string saveQuery, saveScope;
         readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         List<Result> items = new List<Result>();
         readonly List<Border> rows = new List<Border>();
@@ -63,7 +73,7 @@ namespace HallowFind
             FontFamily = new FontFamily("Segoe UI"); FontSize = 12.5; Foreground = Ui.Res("Text");
             try { Icon = Program.AppIcon(); } catch { }
             Content = Build();
-            box.TextChanged += (s, e) => { placeholder.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Run(); };
+            box.TextChanged += (s, e) => { placeholder.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; if (saveButton != null) saveButton.Visibility = box.Text.Trim().Length == 0 ? Visibility.Collapsed : Visibility.Visible; Run(); };
             PreviewKeyDown += Keys;
             Deactivated += (s, e) => { if (!Snap.On && !modal) HideNow(); };
             tick.Tick += (s, e) => UpdateStatus();
@@ -110,7 +120,13 @@ namespace HallowFind
             box.Template = BareBox();
             var pp = placeholder.Parent as Panel; if (pp != null) pp.Children.Remove(placeholder);
             field.Children.Add(placeholder); field.Children.Add(box);
-            g.Children.Add(top);
+            // 1.4: save this search (Ctrl+S) - a quiet bookmark at the end of the box while there's text
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            saveButton = Ui.GhostIcon("bookmark", "Save this search (Ctrl+S)", () => ShowSaveBar(box.Text, scope));
+            saveButton.VerticalAlignment = VerticalAlignment.Center; saveButton.Visibility = box.Text.Trim().Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Grid.SetColumn(saveButton, 3); top.Children.Add(saveButton);
+            var head = new StackPanel(); head.Children.Add(top); head.Children.Add(BuildSaveBar());
+            g.Children.Add(head);
             // the filters, as quiet pills (they add or remove the same filter words you can type)
             var pp2 = pills.Parent as Panel; if (pp2 != null) pp2.Children.Remove(pills);
             pills.Children.Clear(); pills.Margin = new Thickness(14, 0, 14, 6);
@@ -139,7 +155,7 @@ namespace HallowFind
             // footer
             var foot = new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(0, 0, 9, 9), Padding = new Thickness(18, 7, 18, 8) };
             var fd = new DockPanel { LastChildFill = true };
-            var keys = new TextBlock { Text = "↑↓ move  ·  Tab group  ·  Ctrl+Enter folder  ·  Ctrl+P preview", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            var keys = new TextBlock { Text = "↑↓ move  ·  Tab group  ·  Ctrl+Enter folder  ·  Ctrl+P preview  ·  Ctrl+S save", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
             DockPanel.SetDock(keys, Dock.Right); fd.Children.Add(keys);
             var stp = status.Parent as Panel; if (stp != null) stp.Children.Remove(status);
             var sip = statusIconHost.Parent as Panel; if (sip != null) sip.Children.Remove(statusIconHost);
@@ -158,6 +174,71 @@ namespace HallowFind
             UpdateStatus();
             ShowPreview(LastPreview, Selected);
             return card;
+        }
+        // ---- 1.4: the save strip under the box - "Save as [name]  Cancel  Save"; Enter saves, Esc puts it away
+        FrameworkElement BuildSaveBar()
+        {
+            var sbp = saveBar.Parent as Panel; if (sbp != null) sbp.Children.Remove(saveBar);
+            saveBar.Background = Ui.Res("Panel"); saveBar.CornerRadius = new CornerRadius(8); saveBar.Margin = new Thickness(14, 2, 14, 8); saveBar.Padding = new Thickness(12, 8, 8, 8);
+            var sp = new StackPanel();
+            var d = new DockPanel();
+            var lbl = new TextBlock { Text = "Save as", VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Res("Muted"), Margin = new Thickness(0, 0, 10, 0) };
+            DockPanel.SetDock(lbl, Dock.Left); d.Children.Add(lbl);
+            var ok = new Button { Content = "Save", Style = Ui.St("Accent"), Padding = new Thickness(14, 5, 14, 5), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Save this search (Enter)" };
+            ok.Click += (s, e) => CommitSave();
+            DockPanel.SetDock(ok, Dock.Right); d.Children.Add(ok);
+            var no = Ui.Ghost("Cancel", "Don't save (Esc)", () => CancelSave()); no.Margin = new Thickness(6, 0, 0, 0);
+            DockPanel.SetDock(no, Dock.Right); d.Children.Add(no);
+            var np = saveName.Parent as Panel; if (np != null) np.Children.Remove(saveName);
+            saveName.Style = Ui.St("Field"); saveName.MaxLength = History.MaxName; saveName.ToolTip = "A name for this search";
+            d.Children.Add(saveName);
+            sp.Children.Add(d);
+            var ep = saveError.Parent as Panel; if (ep != null) ep.Children.Remove(saveError);
+            saveError.FontSize = 11.5; saveError.TextWrapping = TextWrapping.Wrap; saveError.Margin = new Thickness(0, 6, 0, 0);
+            sp.Children.Add(saveError);
+            saveBar.Child = sp;
+            return saveBar;
+        }
+        public bool SaveBarOpen { get { return saveBar.Visibility == Visibility.Visible; } }
+        public string SaveName { get { return saveName.Text; } set { saveName.Text = value ?? ""; } }
+        public string SaveMessage { get { return saveError.Text; } }
+        // opens the strip for this text (and folder); the name starts as the text itself, selected so typing replaces it
+        public void ShowSaveBar(string text, string folder)
+        {
+            text = (text ?? "").Trim(); if (text.Length == 0 || SaveSearch == null) return;
+            saveQuery = text; saveScope = folder;
+            saveName.Text = text.Length > History.MaxName ? text.Substring(0, History.MaxName).Trim() : text;
+            saveError.Text = (folder == null ? "" : "In " + System.IO.Path.GetFileName(folder) + "  ·  ") + "Runs \"" + text + "\" again from the empty bar, Settings > Saved searches, or by typing its name.";
+            saveError.Foreground = Ui.Res("Muted");
+            saveBar.Visibility = Visibility.Visible;
+            saveName.Focus(); Keyboard.Focus(saveName); saveName.SelectAll();
+        }
+        public string CommitSave()
+        {
+            if (SaveSearch == null || saveQuery == null) return "Nothing to save.";
+            var err = SaveSearch(saveName.Text, saveQuery, saveScope);
+            if (err != null) { saveError.Text = err; saveError.Foreground = Pal.B("#FFB060"); return err; }
+            var name = saveName.Text.Trim();
+            CancelSave();
+            if (Done != null) Done("Saved \"" + name + "\"");
+            Run(); return null;
+        }
+        public void CancelSave() { saveBar.Visibility = Visibility.Collapsed; saveQuery = null; box.Focus(); Keyboard.Focus(box); }
+        // Enter on a saved / recent search: it goes in the box (with its folder chip) and runs
+        public void RunSearch(Result r)
+        {
+            if (r == null || r.Search == null) return;
+            scope = string.IsNullOrEmpty(r.SearchScope) ? null : r.SearchScope.TrimEnd('\\'); FillScopeChip();
+            if (r.SavedName != null && UsedSaved != null) UsedSaved(r.SavedName);
+            Text = r.Search; box.Focus();
+            Run();
+        }
+        public string DeleteSelectedSaved()
+        {
+            var r = Selected; if (r == null || r.SavedName == null || DeleteSaved == null) return null;
+            if (!Ask("Delete the saved search \"" + r.SavedName + "\"?\n\nIt's deleted for good - this can't be undone (the files it finds aren't touched).")) return "cancelled";
+            var msg = DeleteSaved(r.SavedName); if (Done != null && msg != null) Done(msg);
+            Run(); return msg;
         }
         static ControlTemplate BareBox()
         {
@@ -213,6 +294,7 @@ namespace HallowFind
         {
             if (hiding || !IsVisible) return; hiding = true; tick.Stop(); HiddenAt = DateTime.UtcNow;
             Hide();
+            saveBar.Visibility = Visibility.Collapsed; saveQuery = null;   // 1.4: an unfinished save is dropped
             if (scope != null) { scope = null; FillScopeChip(); }   // the next Alt+Space searches everywhere again
         }
         public bool Showing { get { return IsVisible && !hiding; } }
@@ -309,7 +391,7 @@ namespace HallowFind
                 new[] { "calculator", "15% of 80   10 km to mi", "sums and units - Enter copies the answer" },
                 new[] { "globe", "g weather   ddg news", "the web, in your default browser" },
                 new[] { "layer-group", "> night mode", "commands from the running Hallow apps" },
-                new[] { "file-lines", "content: invoice 2025", "inside text files (Settings > Inside files)" } };
+                new[] { "file-lines", "content: invoice 2025", "inside text files and documents (Settings > Inside files)" } };
             foreach (var t in tips)
             {
                 var g = new Grid { Margin = new Thickness(10, 3, 10, 3) };
@@ -348,10 +430,21 @@ namespace HallowFind
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
             var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden, Tag = "acts" };
             Action<string, string, Action> act = (ic, tip, a) => { var btn = Ui.GhostIcon(ic, tip, () => { Select(index); a(); }); btn.Margin = new Thickness(1, 0, 1, 0); acts.Children.Add(btn); };
+            // 1.4: a saved search can be pinned among them and deleted (asks first); a recent one saved (named) or forgotten
+            if (it.SavedName != null)
+            {
+                if (PinSaved != null) act("thumbtack", it.SavedPinned ? "Unpin (Ctrl+Shift+P)" : "Pin to the top of saved searches (Ctrl+Shift+P)", () => Pin());
+                if (DeleteSaved != null) act("trash-can", "Delete this saved search (asks first)", () => DeleteSelectedSaved());
+            }
+            else if (it.Search != null)
+            {
+                if (SaveSearch != null) act("bookmark", "Save this search - give it a name", () => ShowSaveBar(it.Search, it.SearchScope));
+                if (ForgetSearch != null) act("xmark", "Forget this search", () => { ForgetSearch(it.Search, it.SearchScope); Run(); });
+            }
             if (it.Path != null && it.Group != Groups.Web) act("folder-open", "Open the folder it's in (Ctrl+Enter)", () => Go(true));
             if (it.Path != null && CopyPath != null) act("copy", "Copy the path (Ctrl+Shift+C)", () => { if (CopyPath(it) == null) HideNow(); });
             if (TogglePin != null && History.PinFor(it, 0) != null) act("thumbtack", IsPinned(it) ? "Unpin (Ctrl+Shift+P)" : "Pin to the top (Ctrl+Shift+P)", () => Pin());
-            act("ellipsis", "More (right-click)", () => OpenMenu(b));
+            if (it.Search == null) act("ellipsis", "More (right-click)", () => OpenMenu(b));
             right.Children.Add(acts);
             var hint = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Tag = "hint" };
             hint.Children.Add(KeyChip("Enter", it.Hint.ToLowerInvariant()));
@@ -425,7 +518,9 @@ namespace HallowFind
         // 1.2: pin / unpin the selected result, then search again so it moves
         public string Pin()
         {
-            var r = Selected; if (r == null || TogglePin == null) return null;
+            var r = Selected; if (r == null) return null;
+            if (r.SavedName != null) { if (PinSaved == null) return null; var m2 = PinSaved(r.SavedName); if (Done != null && m2 != null) Done(m2); Run(); return m2; }   // 1.4
+            if (TogglePin == null) return null;
             var msg = TogglePin(r);
             if (Done != null && msg != null) Done(msg);
             Run(); return msg;
@@ -436,9 +531,17 @@ namespace HallowFind
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
             var mods = Keyboard.Modifiers;
             bool ctrl = (mods & ModifierKeys.Control) != 0, shift = (mods & ModifierKeys.Shift) != 0, alt = (mods & ModifierKeys.Alt) != 0;
+            // 1.4: the save strip has the keys while it's open (Enter saves, Esc puts it away; the rest is typing the name)
+            if (SaveBarOpen)
+            {
+                if (key == Key.Escape) { e.Handled = true; CancelSave(); return; }
+                if (saveName.IsKeyboardFocusWithin) { if (key == Key.Enter) { e.Handled = true; CommitSave(); } return; }
+            }
             switch (key)
             {
                 case Key.Escape: e.Handled = true; HideNow(); return;
+                case Key.S:
+                    if (ctrl && !alt && !shift) { e.Handled = true; ShowSaveBar(box.Text, scope); } return;
                 case Key.Down: e.Handled = true; Select(sel + 1); return;
                 case Key.Up: e.Handled = true; Select(sel - 1); return;
                 case Key.PageDown: e.Handled = true; Select(sel + 6); return;
@@ -456,6 +559,7 @@ namespace HallowFind
                     if (ctrl && !shift && box.SelectionLength == 0 && IsFile(Selected)) { e.Handled = true; DoAction("copyfile"); }
                     return;
                 case Key.Delete:
+                    if (!ctrl && !alt && box.SelectionLength == 0 && box.CaretIndex >= box.Text.Length && Selected != null && Selected.SavedName != null) { e.Handled = true; DeleteSelectedSaved(); return; }   // 1.4 (asks first)
                     if (!ctrl && !alt && box.SelectionLength == 0 && box.CaretIndex >= box.Text.Length && IsFile(Selected)) { e.Handled = true; DoAction("recycle"); }
                     return;
                 case Key.Back:
@@ -476,8 +580,11 @@ namespace HallowFind
         }
         public void Go(bool folder)
         {
-            var r = Selected; if (r == null || Pick == null) return;
+            var r = Selected; if (r == null) return;
+            if (r.Search != null) { if (!folder) RunSearch(r); return; }   // 1.4: a saved / recent search runs in the bar
+            if (Pick == null) return;
             if (folder && r.Path == null) return;
+            if (NoteSearch != null && box.Text.Trim().Length > 0) NoteSearch(box.Text, scope);   // 1.4: a search you used
             HideNow();
             var err = Pick(r, folder);
             if (err != null && Failed != null) Failed(err);
@@ -521,6 +628,21 @@ namespace HallowFind
             var m = new ContextMenu();
             Func<string, string, Action, MenuItem> add = (text, gesture, a) => { var it = new MenuItem { Header = text, InputGestureText = gesture }; it.Click += (s, e) => a(); m.Items.Add(it); return it; };
             add(r.Hint, "Enter", () => Go(false));
+            if (r.Search != null)
+            {
+                // 1.4: saved and recent searches
+                if (r.SavedName != null)
+                {
+                    if (PinSaved != null) add(r.SavedPinned ? "Unpin" : "Pin to the top", "Ctrl+Shift+P", () => Pin());
+                    if (DeleteSaved != null) { m.Items.Add(new Separator()); add("Delete this saved search...", "Delete", () => DeleteSelectedSaved()); }
+                }
+                else
+                {
+                    if (SaveSearch != null) add("Save this search...", null, () => ShowSaveBar(r.Search, r.SearchScope));
+                    if (ForgetSearch != null) add("Forget it", null, () => { ForgetSearch(r.Search, r.SearchScope); Run(); });
+                }
+                return m;
+            }
             if (r.Path != null && r.Group != Groups.Web) add("Open the folder it's in", "Ctrl+Enter", () => Go(true));
             if (IsFile(r))
             {

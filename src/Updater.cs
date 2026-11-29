@@ -53,6 +53,8 @@ namespace HallowFind
             }
             catch { return null; }
         }
+        // 1.4: "1.4.1" for a patch release, "1.4" otherwise (ToString(3) throws when Build is -1)
+        public static string Pretty(Version v) { return v == null ? "" : v.Build > 0 ? v.ToString(3) : v.ToString(2); }
         public static bool IsNewer(GhRelease r) { return r != null && r.Zip != null && r.Version > new Version(Current.Major, Current.Minor, Math.Max(0, Current.Build)); }
 
         // Downloads the release zip, checks its SHA-256 against GitHub's, unpacks it and runs its installer

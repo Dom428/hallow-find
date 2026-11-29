@@ -2,7 +2,8 @@
 #   .\build.ps1          the app
 #   .\build.ps1 -Tests   also tests\FindTests.exe (index build / watcher / persistence on a generated temp tree, query parser and
 #                        filters, ranking, calculator and units, web queries, settings list, the 1.5 million entry search timing,
-#                        pipe / status contents; 1.2: inside-files index and indexer, history / pins, the wrapping preview -
+#                        pipe / status contents; 1.2: inside-files index and indexer, history / pins, the wrapping preview;
+#                        1.4: documents inside files (.docx / .xlsx / .pptx / .pdf), saved and recent searches -
 #                        nothing is launched, no hotkey is registered, only the test folder is indexed)
 param([switch]$Tests)
 $ErrorActionPreference = 'Stop'

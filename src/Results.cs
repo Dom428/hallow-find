@@ -15,7 +15,9 @@ namespace HallowFind
         public const string Calc = "Calculator", Apps = "Apps", Files = "Files & folders", Settings = "Settings", Hallow = "Hallow", Web = "Web";
         // 1.2: pins on top; with an empty box also recent files and frequent folders; "content:" searches inside files
         public const string Pinned = "Pinned", Recent = "Recent files", Frequent = "Frequent folders", Content = "Inside files";
-        public static readonly string[] Order = { Pinned, Apps, Files, Content, Settings, Hallow, Calc, Web };
+        // 1.4: saved searches (yours, named) and recent searches - Enter runs them in the bar
+        public const string Saved = "Saved searches", Searches = "Recent searches";
+        public static readonly string[] Order = { Pinned, Saved, Apps, Files, Content, Settings, Hallow, Calc, Web };
         // a row that stands for a file or folder on disk (actions, preview, Ctrl+C ...)
         public static bool IsFile(Result r) { return r != null && r.Path != null && r.App == null && (r.Group == Files || r.Group == Recent || r.Group == Frequent || r.Group == Content || (r.Group == Pinned && r.Target == r.Path)); }
     }
@@ -32,7 +34,9 @@ namespace HallowFind
         public bool IsDir; public string Ext;
         public int Score;
         public List<string> Highlight; // words to show in bold in the title
-        public string Hint { get { return Copy != null ? "Copy" : Hallow != null ? "Run" : Group == Groups.Web ? "Search" : App != null ? "Run" : "Open"; } }
+        public string Search, SearchScope, SavedName;   // 1.4: a saved / recent search - Enter puts it in the box (and the folder chip)
+        public bool SavedPinned;
+        public string Hint { get { return Copy != null ? "Copy" : Hallow != null ? "Run" : Group == Groups.Web || Search != null ? "Search" : App != null ? "Run" : "Open"; } }
     }
 
     public class SearchResults
@@ -113,7 +117,7 @@ namespace HallowFind
         public HallowCommands Hallow;
         public FindSettings S;
         public Func<DateTime> Now = () => DateTime.Now;
-        public int MaxApps = 5, MaxFiles = 8, MaxSettings = 4, MaxHallow = 6, MaxRecent = 5, MaxPinned = 8;
+        public int MaxApps = 5, MaxFiles = 8, MaxSettings = 4, MaxHallow = 6, MaxRecent = 5, MaxPinned = 8, MaxSaved = 5, MaxSearches = 4, MaxSavedTyped = 3;
         // 1.2
         public History History;                                             // recent files, frequent folders, pins
         public ContentIndexer Content;                                      // search inside files (null / not built = off)
@@ -155,7 +159,9 @@ namespace HallowFind
                 r.Mode = "empty";
                 int na = 0; foreach (var a in Apps.Recent(S, 5)) { r.Items.Add(AppResult(a, 0, null)); na++; }
                 if (na > 0) r.GroupTotals[Groups.Apps] = na;
+                AddSearches(r);             // 1.4: recent searches after the recent apps
                 AddRecent(r, nowMin);
+                AddSaved(r, null, MaxSaved);   // 1.4: saved searches above the recent apps
                 AddPins(r, null, nowMin);   // last: pins go on top and aren't shown twice
                 return r;
             }
@@ -218,6 +224,8 @@ namespace HallowFind
             {
                 r.Items.Add(WebResult(S.Engine, t)); r.GroupTotals[Groups.Web] = 1;
             }
+            // 1.4: saved searches whose name (or text) has the words - not the one that's in the box already
+            if (!filtersOnly && words.Count > 0) AddSaved(r, words, MaxSavedTyped, t);
             // 1.2: pinned results that match go on top (and not twice)
             if (!filtersOnly && words.Count > 0) AddPins(r, words, nowMin);
             // order: the groups in their order; a sum goes first
@@ -225,6 +233,40 @@ namespace HallowFind
             if (calc != null) { order.Remove(Groups.Calc); order.Insert(0, Groups.Calc); }
             r.Items = r.Items.Select((x, i) => new { x, i }).OrderBy(p => order.IndexOf(p.x.Group)).ThenBy(p => p.i).Select(p => p.x).ToList();
             return r;
+        }
+
+        // ---- 1.4: saved searches (pinned ones first) and recent searches
+        void AddSaved(SearchResults r, IList<string> words, int max, string typed = null)
+        {
+            if (History == null) return;
+            var found = new List<Result>();
+            foreach (var s in History.SavedFor(words))
+            {
+                if (typed != null && string.Equals(s.Query, typed, StringComparison.OrdinalIgnoreCase)) continue;
+                found.Add(SavedResult(s, words)); if (found.Count >= max) break;
+            }
+            if (found.Count == 0) return;
+            int at = r.Items.FindIndex(x => x.Group != Groups.Pinned); if (at < 0) at = r.Items.Count;
+            r.Items.InsertRange(at, found); r.GroupTotals[Groups.Saved] = words == null || words.Count == 0 ? History.Saved.Count : found.Count;
+        }
+        public static Result SavedResult(SavedSearch s, IList<string> words)
+        {
+            var folder = s.Scope == null ? null : System.IO.Path.GetFileName(s.Scope); if (string.IsNullOrEmpty(folder)) folder = s.Scope;
+            var sub = s.Query + (s.Scope == null ? "" : "  ·  in " + folder);
+            return new Result { Group = Groups.Saved, Title = s.Name, Sub = sub, Fa = s.Pinned ? "thumbtack" : "bookmark", Search = s.Query, SearchScope = s.Scope, SavedName = s.Name, SavedPinned = s.Pinned, Highlight = words == null ? null : words.ToList() };
+        }
+        void AddSearches(SearchResults r)
+        {
+            if (History == null || S == null || !S.RememberSearches) return;
+            var saved = new HashSet<string>(History.Saved.Select(x => x.Query + "|" + x.Scope), StringComparer.OrdinalIgnoreCase);
+            var found = new List<Result>();
+            foreach (var x in History.RecentSearches(MaxSearches + 4))
+            {
+                if (saved.Contains(x.Text + "|" + x.Scope)) continue;   // already a saved search
+                found.Add(new Result { Group = Groups.Searches, Title = x.Text, Sub = x.Scope == null ? "Search again" : "In " + ShortPath(x.Scope, 56), Fa = "clock-rotate-left", Search = x.Text, SearchScope = x.Scope });
+                if (found.Count >= MaxSearches) break;
+            }
+            r.Items.AddRange(found); if (found.Count > 0) r.GroupTotals[Groups.Searches] = found.Count;
         }
 
         // ---- 1.2: pins, recent files, frequent folders, inside files
@@ -240,7 +282,7 @@ namespace HallowFind
             }
             if (found.Count == 0) return;
             var keys = new HashSet<string>(found.Select(x => (x.Target ?? x.Title ?? "").ToLowerInvariant()));
-            r.Items.RemoveAll(x => x.Group != Groups.Pinned && x.Group != Groups.Web && x.Group != Groups.Calc && keys.Contains((x.Target ?? x.Title ?? "").ToLowerInvariant()));
+            r.Items.RemoveAll(x => x.Group != Groups.Pinned && x.Group != Groups.Web && x.Group != Groups.Calc && x.Search == null && keys.Contains((x.Target ?? x.Title ?? "").ToLowerInvariant()));
             r.Items.InsertRange(0, found); r.GroupTotals[Groups.Pinned] = found.Count;
             foreach (var g in new[] { Groups.Apps, Groups.Recent, Groups.Frequent, Groups.Settings }) if (r.GroupTotals.ContainsKey(g)) { int n = r.Items.Count(x => x.Group == g); if (n == 0) r.GroupTotals.Remove(g); else r.GroupTotals[g] = n; }
         }

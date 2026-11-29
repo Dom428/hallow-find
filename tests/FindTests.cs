@@ -71,6 +71,7 @@ namespace HallowFind.Tests
                 RemovableAndNetwork();
                 Tests12.All(Ok);   // tests\FindTests12.cs (1.2)
                 LongPathEvents();  // 1.3: renames with paths over 260 characters no longer close the app
+                Tests14.All(Ok);   // tests\FindTests14.cs (1.4: documents inside files, saved and recent searches)
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();

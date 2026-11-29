@@ -22,14 +22,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Find")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("Instant search: files on every drive, apps, sums, the web, settings")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace HallowFind
 {
     public static class Program
     {
-        public const string Version = "1.3";
+        public const string Version = "1.4";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -203,6 +203,41 @@ namespace HallowFind
             WriteStatus(false);
             return on.Value ? "Pinned to the top" : "Unpinned";
         }
+
+        // ---- 1.4: saved searches (named, pinned, deleted after asking) and recent searches (local history.json, never over the pipe)
+        public string SaveSearch(string name, string query, string scope)
+        {
+            var err = History.SaveSearch(name, query, scope, Native.Minutes(Now().ToUniversalTime()));
+            if (err == null) { WriteStatus(false); ViewsSoon(); RefreshMainSoon(); }
+            return err;
+        }
+        public string DeleteSaved(string name)
+        {
+            if (!History.DeleteSaved(name)) return null;
+            WriteStatus(false); RefreshMainSoon(); return "Deleted \"" + name + "\"";
+        }
+        public string PinSaved(string name)
+        {
+            var on = History.TogglePinSaved(name); if (on == null) return null;
+            RefreshMainSoon(); return on.Value ? "Pinned to the top of saved searches" : "Unpinned";
+        }
+        public void NoteSearch(string text, string scope)
+        {
+            if (!S.RememberSearches) return;
+            History.NoteSearch(text, scope, Native.Minutes(Now().ToUniversalTime())); History.Save();
+        }
+        // the settings window's Saved searches page: runs one in the search bar
+        public void RunSaved(SavedSearch s)
+        {
+            if (s == null) return;
+            History.UsedSaved(s.Name, Native.Minutes(Now().ToUniversalTime()));
+            if (!ShowsWindows || exiting) return;
+            if (popup == null) popup = MakePopup();
+            if (!popup.Showing) popup.ShowCentered();
+            popup.RunSearch(Searcher_SavedResult(s));
+        }
+        static Result Searcher_SavedResult(SavedSearch s) { var r = Searcher.SavedResult(s, null); r.SavedName = null; return r; }   // already counted as used
+        void RefreshMainSoon() { if (main != null && main.IsVisible && main.Page == "saved") ui.BeginInvoke(new Action(() => { if (main != null) main.Refresh(); })); }
 
         // made-up apps for test mode and --snap (never the real Start menu)
         public static AppCatalog SampleApps()
@@ -461,6 +496,10 @@ namespace HallowFind
             p.SetPreviewQuietly(S.Preview);
             p.PreviewChanged = on => { S.Preview = on; S.Save(); };
             p.TogglePin = TogglePin; p.IsPinned = r => History.IsPinned(r);
+            // 1.4: saved and recent searches
+            p.SaveSearch = SaveSearch; p.DeleteSaved = DeleteSaved; p.PinSaved = PinSaved;
+            p.UsedSaved = name => History.UsedSaved(name, Native.Minutes(Now().ToUniversalTime()));
+            p.NoteSearch = NoteSearch; p.ForgetSearch = (text, sc) => History.ForgetSearch(text, sc);
             if (!fake) p.IconFor = IconFor;
             p.Opened = () =>
             {
@@ -698,6 +737,7 @@ namespace HallowFind
                 { "watchers", Index.WatcherCount }, { "changesHandled", Interlocked.Read(ref Index.EventsHandled) }, { "excludedFolders", S.Excludes.Count },
                 { "contentOn", S.ContentOn }, { "contentState", S.ContentOn ? Content.State : "off" }, { "contentFolders", S.ContentFolders.Count }, { "contentFiles", Content.Live == null ? 0 : Content.Live.TextFiles },
                 { "pins", History.Pins.Count }, { "rememberOpened", S.RememberOpened },
+                { "savedSearches", History.Saved.Count }, { "rememberSearches", S.RememberSearches },   // 1.4: counts only - never a search's text
                 { "apps", Apps.Items.Count }, { "hotkey", HotkeyActive }, { "hotkeyFallback", HotkeyFallback }, { "webEngine", S.Engine },
                 { "trayHosted", hostedByHub }, { "look", Look.IsLight ? "light" : "dark" }, { "lastCrash", Crash.Last().HasValue ? Family.Time(Crash.Last().Value) : null } });
         }
@@ -705,7 +745,7 @@ namespace HallowFind
         {
             if (SnapMode) return;
             var ix = Index.Live;
-            var key = Index.State + (ix == null ? 0 : ix.LiveCount / 1000) + Index.Walking + Index.GamePaused + Index.Progress / 5 + Index.WatcherCount + HotkeyActive + HotkeyFallback + S.Engine + hostedByHub + Look.IsLight + exiting + Apps.Items.Count + S.Excludes.Count + Index.LastRebuild + S.ContentOn + Content.State + S.ContentFolders.Count + (Content.Live == null ? 0 : Content.Live.TextFiles) + History.Pins.Count + S.RememberOpened;
+            var key = Index.State + (ix == null ? 0 : ix.LiveCount / 1000) + Index.Walking + Index.GamePaused + Index.Progress / 5 + Index.WatcherCount + HotkeyActive + HotkeyFallback + S.Engine + hostedByHub + Look.IsLight + exiting + Apps.Items.Count + S.Excludes.Count + Index.LastRebuild + S.ContentOn + Content.State + S.ContentFolders.Count + (Content.Live == null ? 0 : Content.Live.TextFiles) + History.Pins.Count + S.RememberOpened + History.Saved.Count + S.RememberSearches;
             if (!force && key == lastStatus) return; lastStatus = key;
             if (statusSoon == null) { statusSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) }; statusSoon.Tick += (s, e) => { statusSoon.Stop(); var json = StatusJson(); new Thread(() => Family.WriteStatus(json)) { IsBackground = true }.Start(); }; }
             statusSoon.Stop(); statusSoon.Start();
@@ -727,7 +767,7 @@ namespace HallowFind
                     S.LastUpdateCheck = DateTime.Now.ToString("s"); S.Save();
                     if (r == null) { if (manual) UpdateText = "Couldn't reach GitHub - try again later."; }
                     else if (!Updater.IsNewer(r)) { if (manual) UpdateText = "You have the newest version (v" + Program.Version + ")."; }
-                    else { pending = r; UpdateText = "Hallow Find v" + r.Version.ToString(2) + " is available."; if (!manual) Balloon("Hallow Find", UpdateText + " Open Settings to update."); }
+                    else { pending = r; UpdateText = "Hallow Find v" + Updater.Pretty(r.Version) + " is available."; if (!manual) Balloon("Hallow Find", UpdateText + " Open Settings to update."); }
                     if (main != null) main.Refresh();
                 }));
             }) { IsBackground = true }.Start();
@@ -736,7 +776,7 @@ namespace HallowFind
         public void InstallUpdate(Window owner)
         {
             if (pending == null) return;
-            if (MessageBox.Show(owner, "Install Hallow Find v" + pending.Version.ToString(2) + " now?\n\nIt downloads from GitHub, checks the file, and reopens by itself. Your settings and index are kept.", "Update Hallow Find", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            if (MessageBox.Show(owner, "Install Hallow Find v" + Updater.Pretty(pending.Version) + " now?\n\nIt downloads from GitHub, checks the file, and reopens by itself. Your settings and index are kept.", "Update Hallow Find", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             try { Index.SaveNow(); } catch { }
             var r = pending; UpdateText = "Updating...";
             new Thread(() => { var err = Updater.Install(r); ui.BeginInvoke(new Action(() => { UpdateText = err ?? "Installing - Hallow Find reopens by itself."; if (main != null) main.Refresh(); })); }) { IsBackground = true }.Start();

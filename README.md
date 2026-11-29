@@ -5,6 +5,24 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.4
+
+- **Search inside documents**: the inside-files index (Settings > **Inside files**) now also reads **Word (.docx), Excel (.xlsx)
+  and PowerPoint (.pptx)** - paragraphs, headers and footers, cells (shared and inline strings, numbers), slides and their notes -
+  and **PDF** text. Office files are zip files of XML, read with .NET's own System.IO.Compression and an XmlReader that refuses DTDs
+  and external entities; PDFs through a small reader built into Hallow Find (Flate streams, object streams, the pages' fonts and
+  their ToUnicode maps). Nothing new to install, no macros run, Office is never opened. Not read: encrypted PDFs, scanned PDFs
+  (pictures of text) and the old binary .doc / .xls. Documents are compressed, so they may be up to 8x the size cap. `content:
+  quarterly revenue` finds them with the line it's on.
+- **Saved searches**: type a search - words, filters (`ext:pdf invoice dm:month`) and the folder chip too - and press **Ctrl+S**
+  (or the bookmark at the end of the box), give it a name, Enter. Saved searches show on the empty bar (pinned ones first) and
+  when you type their name; Enter runs one. The settings window has a new **Saved searches** page to add, run, **pin** and
+  **delete** them (delete asks first and says it can't be undone). Up to 50.
+- **Recent searches**: a search counts when you open one of its results; the last ones show on the empty bar (Enter runs it
+  again; right-click to save or forget it). "Remember my searches" in Settings (on by default) and "Clear recent searches" (asks
+  first). Kept in `history.json` on this PC only; `status.json` gets `savedSearches` and `rememberSearches` - counts, never text.
+- The update notice and install question show a patch release's full number (v1.4.1).
+
 ## What's new in 1.3
 
 - **A cleaner, calmer look matching Hallow Hub 2.28 / 2.29**, in light and dark. The search bar: one quiet card without lines
@@ -82,6 +100,7 @@ no service, and the index never leaves this PC. Part of the Hallow family (tray 
 | right-click / menu key / Shift+F10 | Open, Open the folder it's in, Open with..., Open in Hallow Files, Copy, Copy path, Recycle Bin, Properties |
 | Ctrl+P | show / hide the preview pane |
 | Ctrl+Shift+P | pin the result to the top / unpin it (1.2) |
+| Ctrl+S | save the search under a name (1.4) - Enter on a saved or recent search runs it again; Delete on a saved one deletes it (asks first) |
 | Backspace on an empty box | leave the folder scope (`--in`) |
 | Esc / clicking elsewhere | close |
 

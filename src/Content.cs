@@ -3,6 +3,7 @@
 // %LOCALAPPDATA%\HallowFind\content.bin, encrypted for this Windows user (DPAPI), never synced or sent. Built and refreshed on one
 // background-mode thread (lowest CPU and I/O priority), only files whose size or time changed are read again, and it waits while a
 // game or a full-screen app runs. "content: words" in the search bar searches it (every word, the last one as a prefix).
+// 1.4: also the text inside Word, Excel, PowerPoint and PDF files (Documents.cs) - those may be DocText.SizeFactor times the size cap.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -140,7 +141,7 @@ namespace HallowFind
         {
             try
             {
-                var lines = PreviewText.Read(path, 100000, maxBytes, 100000); if (lines == null) return null;
+                var lines = DocText.IsDoc(path) ? DocText.Lines(path, (long)maxBytes * DocText.SizeFactor) : PreviewText.Read(path, 100000, maxBytes, 100000); if (lines == null) return null;
                 foreach (var w in words)
                     for (int i = 0; i < lines.Count; i++)
                     {
@@ -176,7 +177,9 @@ namespace HallowFind
         // the preview pane's text types - but never .env (secrets live there)
         public static bool Wanted(string path, long size, long max)
         {
-            if (size > max || size < 0) return false;
+            if (size < 0) return false;
+            if (DocText.IsDoc(path)) return size <= max * DocText.SizeFactor;   // 1.4: .docx / .xlsx / .pptx / .pdf (compressed, so a bigger cap)
+            if (size > max) return false;
             var e = System.IO.Path.GetExtension(path ?? ""); var n = System.IO.Path.GetFileName(path ?? "");
             if (n.Equals(".env", StringComparison.OrdinalIgnoreCase) || e.Equals(".env", StringComparison.OrdinalIgnoreCase) || n.StartsWith(".env.", StringComparison.OrdinalIgnoreCase)) return false;
             return PreviewText.IsText(path);
@@ -239,7 +242,7 @@ namespace HallowFind
                                 if (!Wanted(p, fi.Length, max)) continue;
                                 long mt = fi.LastWriteTimeUtc.Ticks; ContentFile had;
                                 if (known.TryGetValue(p, out had) && had.Size == fi.Length && had.MTicks == mt) { ix.Files.Add(new ContentFile { Path = p, Size = had.Size, MTicks = mt, Binary = had.Binary, Words = had.Words.Select(id => ix.Id(old.Words[id])).ToArray() }); continue; }
-                                var lines = PreviewText.Read(p, int.MaxValue, (int)Math.Min(int.MaxValue, Math.Max(1, fi.Length)), int.MaxValue);
+                                var lines = DocText.IsDoc(p) ? DocText.Lines(p, max * DocText.SizeFactor) : PreviewText.Read(p, int.MaxValue, (int)Math.Min(int.MaxValue, Math.Max(1, fi.Length)), int.MaxValue);
                                 Read++;
                                 if (lines == null) { ix.Files.Add(new ContentFile { Path = p, Size = fi.Length, MTicks = mt, Binary = true, Words = new int[0] }); continue; }   // binary after all, or unreadable: not read again until it changes
                                 var words = ContentIndex.Tokenize(string.Join("\n", lines));
