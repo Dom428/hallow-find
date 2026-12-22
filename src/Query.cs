@@ -1,7 +1,8 @@
 // Hallow Find - what you typed, as a file query. Words must all be in the name (any order, any case); "quoted words" stay together;
-// -word leaves names with it out; a word with a backslash matches the whole path. Filters:
+// -word leaves names with it out; a word with a backslash matches the whole path; 1.5: ? and * inside a word are wildcards (rep*rt). Filters:
 //   ext:pdf;docx   *.pdf          folder: (folders only)   file: (files only)   folder:<text> / in:<text> (inside a folder whose path has it)
-//   path:<text>    size:>100mb  size:<1kb  size:1mb..1gb  size:empty|tiny|small|medium|large|huge|gigantic
+//   path:<text>    size:>100mb  size:<1kb  size:1mb..1gb  size:empty|tiny|small|medium|large|huge|gigantic  (files; with folder:
+//                  folders by everything in them - 1.5)
 //   modified:today|yesterday|week|month|year   modified:>2025-01-01  modified:2025  modified:2025-03   (dm: and date: work too)
 //   regex:<pattern>  (case-insensitive .NET regex on the name; quote it when it has spaces)
 // Scope (set by "--in <folder>" / the pipe's open-in, never typed): only what's under that one folder.
@@ -25,6 +26,7 @@ namespace HallowFind
         public bool FoldersOnly, FilesOnly;
         public string Regex;                                            // regex: (as typed; matched case-insensitively against the name)
         public string Scope;                                            // --in <folder>: the full path of the one folder to search in
+        public Dictionary<string, int> Boost;                           // 1.5: full path -> extra points (files you opened recently); ranking only
         public readonly List<string> Problems = new List<string>();     // filters that didn't make sense (shown under the box)
 
         public bool HasFilters { get { return Exts != null || MinSize >= 0 || MaxSize >= 0 || MinTime >= 0 || MaxTime >= 0 || FoldersOnly || FilesOnly || PathTerms.Count > 0 || InTerms.Count > 0 || Regex != null || Scope != null; } }
@@ -54,7 +56,7 @@ namespace HallowFind
 
         public static FileQuery Parse(string text, DateTime nowLocal)
         {
-            var q = new FileQuery();
+            var q = new FileQuery(); bool sized = false;
             foreach (var raw in Tokens(text))
             {
                 var t = raw.Trim(); if (t.Length == 0) continue;
@@ -68,7 +70,7 @@ namespace HallowFind
                         if (string.IsNullOrEmpty(val)) q.FoldersOnly = true; else q.InTerms.Add(Clean(val));
                         continue;
                     case "in": if (!string.IsNullOrEmpty(val)) q.InTerms.Add(Clean(val)); continue;
-                    case "file": case "files": q.FilesOnly = true; if (!string.IsNullOrEmpty(val)) q.Terms.Add(val.ToLowerInvariant()); continue;
+                    case "file": case "files": q.FilesOnly = true; if (!string.IsNullOrEmpty(val)) { var fw = Word(val); if (fw.Length > 0) q.Terms.Add(fw); } continue;
                     case "path": if (!string.IsNullOrEmpty(val)) q.PathTerms.Add(Clean(val)); continue;
                     case "regex":
                         {
@@ -76,16 +78,56 @@ namespace HallowFind
                             if (why == null) q.Regex = val; else q.Problems.Add("regex:" + val + " - " + why);
                         }
                         continue;
-                    case "size": if (!ParseSize(val, q)) q.Problems.Add("size:" + val + " - try size:>100mb, size:<1kb or size:10mb..1gb"); continue;
+                    case "size":
+                        {
+                            bool had = q.FilesOnly;   // 1.5: a size is for files unless folder: asks for folders (their size = everything in them)
+                            if (!ParseSize(val, q)) q.Problems.Add("size:" + val + " - try size:>100mb, size:<1kb or size:10mb..1gb"); else { q.FilesOnly = had; sized = true; }
+                        }
+                        continue;
                     case "modified": case "dm": case "date": if (!ParseDate(val, nowLocal, q)) q.Problems.Add(key + ":" + val + " - try today, week, month, year or >2025-01-01"); continue;
                 }
-                if (t.StartsWith("-") && t.Length > 1) { q.NotTerms.Add(t.Substring(1).ToLowerInvariant()); continue; }
+                if (t.StartsWith("-") && t.Length > 1) { var nw = Word(t.Substring(1)); if (nw.Length > 0) q.NotTerms.Add(nw); continue; }
                 if (t.StartsWith("*.") && t.Length > 2 && t.IndexOfAny(new[] { '*', '?', '\\' }, 2) < 0) { AddExts(q, t.Substring(2)); continue; }
                 if (t.IndexOf('\\') >= 0 || t.IndexOf('/') >= 0) { q.PathTerms.Add(Clean(t)); continue; }
-                var w = t.Replace("*", "").ToLowerInvariant();
+                var w = Word(t);
                 if (w.Length > 0) q.Terms.Add(w);
             }
+            if (sized && !q.FoldersOnly) q.FilesOnly = true;
             return q;
+        }
+
+        // ---- 1.5: wildcards inside a word. ? = any one character, * = any run of characters (none too). A word is still found
+        // anywhere in the name, so a * at either end means nothing and is dropped (as before 1.5), and ** is one *.
+        public static string Word(string t)
+        {
+            var s = (t ?? "").ToLowerInvariant().Trim('*');
+            if (s.IndexOf('*') < 0) return s;
+            var sb = new StringBuilder(s.Length);
+            foreach (var ch in s) { if (ch == '*' && sb.Length > 0 && sb[sb.Length - 1] == '*') continue; sb.Append(ch); }
+            return sb.ToString();
+        }
+        public static bool IsWild(string w) { return w != null && w.IndexOfAny(WildChars) >= 0; }
+        static readonly char[] WildChars = { '*', '?' };
+        // where a (lower-case) word, wildcards and all, first matches in a (lower-case) text: the start, and the end in `end`; -1 = nowhere.
+        // For the few rows on screen (bold letters) - the search itself matches on the folded pool without making strings.
+        public static int WildFind(string text, string w, out int end)
+        {
+            end = -1; if (text == null || string.IsNullOrEmpty(w)) return -1;
+            var segs = w.Split('*'); int at = 0, start = -1;
+            foreach (var seg in segs)
+            {
+                if (seg.Length == 0) continue;
+                int p = -1;
+                for (int s = at; s + seg.Length <= text.Length && p < 0; s++)
+                {
+                    int k = 0; while (k < seg.Length && (seg[k] == '?' || seg[k] == text[s + k])) k++;
+                    if (k == seg.Length) p = s;
+                }
+                if (p < 0) return -1;
+                if (start < 0) start = p;
+                at = p + seg.Length;
+            }
+            end = at; return start;
         }
         // null = a pattern .NET accepts; else why not
         public static string RegexProblem(string pattern)

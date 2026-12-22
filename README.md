@@ -5,6 +5,25 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.5
+
+- **Folder sizes**, Everything-style: every file's size is added to each folder above it as the index is built (and summed
+  again in one pass when `index.bin` loads), so folder rows show **everything in them** (`Backups · 7.7 GB`), the preview pane
+  shows it too ("everything in it"), and **`size:` works on folders** with `folder:` - `folder: size:>1gb` lists the big folders.
+  It stays right as things change: a file that grows, shrinks, appears or goes moves every folder above it by the difference; a
+  removed or refreshed folder takes its whole total along. `size:` on its own is still files only, as before. `index.bin` still
+  writes 0 for folders, so its format (which Hallow Files reads) is unchanged. Sizes over 1 TB show as TB.
+- **Recently opened files rank a little higher** in searches (1.2 showed them only on the empty bar): a file you opened from the
+  bar gets 40 + 60 points per open, fading by half each week, at most 150 - enough to lift it above an equally good match, not
+  enough to beat a much better name. In folder-scoped searches too; off with "Remember what I open".
+- **Wildcards inside words**: `rep*rt`, `img_20??`, `q*final` - `*` is any run of characters (none too), `?` exactly one. They're
+  matched piece by piece straight on the folded name bytes - no name strings are built - so they're about as quick as plain words
+  (1.5 million entries: median ~3 ms, plain words ~2.5 ms) and they refine while you type like other words. They work in
+  `-word` and `file:word` too; `*` at either end still means nothing, `*.pdf` is still a file type, and the bold letters in a row
+  are the ones you typed. (A box that *starts* with `?` is still a web search.)
+- Fixed: with many results of the same score, the top 8 could differ between a fresh search and the same search typed letter by
+  letter (the per-core heaps broke ties differently from the final sort).
+
 ## What's new in 1.4
 
 - **Search inside documents**: the inside-files index (Settings > **Inside files**) now also reads **Word (.docx), Excel (.xlsx)
@@ -148,10 +167,10 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 ### Searching
 
 - Every word must be in the **name**, in any order, any case (`tax 2025`); `"quoted words"` stay together; `-word` leaves names
-  out; a word with a backslash matches the **whole path** (`src\app`).
+  out; a word with a backslash matches the **whole path** (`src\app`); `?` / `*` inside a word are wildcards (`rep*rt`, 1.5).
 - Filters: `ext:pdf;docx` / `*.psd`, `folder:` (folders only), `file:` (files only), `folder:<text>` or `in:<text>` (inside a
   folder whose path has it), `path:<text>`, `size:>100mb` / `size:<1kb` / `size:10mb..1gb` / `size:empty|tiny|small|medium|large|huge|gigantic`
-  (1 KB = 1024 bytes, like Explorer), `modified:today|yesterday|week|month|year` / `modified:>2025-01-01` / `dm:2024` / `dm:2025-03`,
+  (1 KB = 1024 bytes, like Explorer; files only, or folders by everything in them with `folder:` - 1.5), `modified:today|yesterday|week|month|year` / `modified:>2025-01-01` / `dm:2024` / `dm:2025-03`,
   `regex:<pattern>` (case-insensitive .NET regex on the name; `regex:"a b"` when it has spaces).
   A filter that doesn't make sense is shown under the box instead of being guessed.
 - **One folder**: `HallowFind.exe --in "<folder>" [text]` or `open-in <folder>` on the pipe - only what's under that folder (one
@@ -165,7 +184,8 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   and the whole search 2 s before it stops and says the results are partial.
 - **Ranking**: exact name, then exact name without the extension, then names starting with the first word, words at word
   starts; folders slightly up; **recently modified** up (a day, a week, a month, a year); **deep paths** and noisy places
-  (AppData, node_modules, .git, Windows, ProgramData ...) down; shorter names first.
+  (AppData, node_modules, .git, Windows, ProgramData ...) down; shorter names first; 1.5: files you opened recently a little up
+  (40-150 points, fading by half each week).
 
 ### Measured
 
@@ -285,7 +305,8 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   under the cap (no PDF / Word / zip contents), words of 2-48 letters / digits / _ (no phrases, no punctuation; `camelCase` and
   `snake_case` stay one word - type their start), up to 100,000 files. It's refreshed every 30 minutes, not watched, so a file
   you just saved may need "Update now". The first build of a big folder takes a while at background priority.
-- No folder sizes (yet - see ROADMAP). Network shares are walked, not journaled: without change
+- Folder sizes (1.5) add up what is indexed: excluded folders, unreadable folders and hard links counted twice are not the
+  disk usage Explorer or Everything may show. Network shares are walked, not journaled: without change
   notifications from the server they're up to 30 minutes behind; a removable drive is walked again each time it's plugged in.
 - `regex:` is much slower than words (it builds each name as a string) and stops after 2 s on a huge index.
 - Memory: ~50 bytes per entry (about 80 MB for 1.6 million) - closer to Everything, which is still leaner.
@@ -298,8 +319,8 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 ```powershell
 .\build.ps1          # HallowFind.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\FindTests.exe
-tests\FindTests.exe  # 319 checks, ~20 s (includes the 1.5 M entry timing and the 1.0 -> 1.1 memory / path: measurements)
-HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (24 per look)
+tests\FindTests.exe  # 453 checks, ~20 s (includes the 1.5 M entry timings - plain and 1.5 wildcard words - and the 1.0 -> 1.1 memory / path: measurements)
+HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (36 per look)
 HallowFind.exe --in "<folder>" [text]          # the search bar scoped to one folder
 HallowFind.exe --time-walk C: <temp folder>    # developer timing: walks one drive read-only, writes numbers only, deletes its index copy
 ```
@@ -310,7 +331,7 @@ writes requests down - Delete / Properties / Open with / Copy file / Open in Hal
 (`FakeFamilyLink`), drives are made up (`FakeDrives`: "USB sticks" and "network shares" are folders inside the test folder).
 The real `IFileOperation` delete is only exercised on temp files in the test folder (without the Recycle Bin), and refuses any
 path outside the test folder in test mode. 1.2's tests (`tests\FindTests12.cs`) build the inside-files index from files in the
-test folder only (content.bin and history.json are written there and deleted). Tests delete every file and folder they make by name - never a recursive delete. Icons: `tools\gen-icons.ps1` copies Font Awesome Free path data from the sibling apps' `Icons.g.cs` (nothing
+test folder only (content.bin and history.json are written there and deleted); 1.5's (`tests\FindTests15.cs`) use made-up indexes in memory (one index.bin written in the test folder and deleted). Tests delete every file and folder they make by name - never a recursive delete. Icons: `tools\gen-icons.ps1` copies Font Awesome Free path data from the sibling apps' `Icons.g.cs` (nothing
 downloaded); `tools\make-icon.ps1` draws `src\hallow.ico`.
 
 Icons: Font Awesome Free 7.3.1 by Fonticons, Inc. - CC BY 4.0 (`FontAwesome-LICENSE.txt`).

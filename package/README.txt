@@ -1,9 +1,15 @@
-HALLOW FIND 1.4 - instant search for Windows 11
+HALLOW FIND 1.5 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+NEW IN 1.5
+- Folder sizes: folder rows (and the preview) show everything in the folder added up, and  folder: size:>1gb  finds the
+  big folders. Kept up to date as files change.
+- Files you opened recently from the search bar now rank a little higher in searches too (off with "Remember what I open").
+- Wildcards inside a word:  rep*rt  or  img_20??  (* = any letters, ? = exactly one) - as quick as plain words.
 
 NEW IN 1.4
 - Search inside files now reads Word, Excel, PowerPoint (.docx .xlsx .pptx) and PDF text too - nothing new to install,

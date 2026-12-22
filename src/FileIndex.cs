@@ -6,7 +6,9 @@
 //                 every name made of Latin-1 characters (almost all of them). Other names ("wide": CJK, emoji, Greek ...) keep
 //                 their original text in Wide as well (FWide). 1.125 bytes per character instead of 3 (a char pool + a fold pool).
 //   Flags         folder / deleted / hidden / system / reparse point / root / "noisy" (AppData, node_modules, .git ... ranked lower) / wide
-//   Size, MTime   bytes (files) and last write time in minutes since 1970 (UTC)
+//   Size, MTime   bytes and last write time in minutes since 1970 (UTC). 1.5: a folder's Size is everything under it added up
+//                 (Everything-style: a file's size is added to every folder above it as it comes in, and taken off again when it
+//                 changes or goes) - so folder rows show a size and size: works on folders. index.bin still writes 0 for folders.
 //   FirstChild / NextSibling   the folder tree, so a path can be found without a dictionary
 // About 32 bytes per entry plus 1.125 per name character: ~50 bytes per entry with 16-character names (1.5 million ~ 72 MB).
 // Saved to index.bin (local only) for fast starts; the file format is unchanged (names are written as UTF-16, as before).
@@ -138,7 +140,27 @@ namespace HallowFind
             Flags[id] = f;
             if (dir) { Dirs++; DirVersion++; } else Files++;
             Count++; Version++;
+            if (!dir && size != 0 && parent >= 0) AddUp(parent, size);
             return id;
+        }
+        // 1.5: adds `delta` bytes to folder p and every folder above it
+        void AddUp(int p, long delta)
+        {
+            var par = Parent; var sz = Size;
+            for (int x = p; x >= 0; x = par[x]) sz[x] += delta;
+        }
+        // 1.5: every folder's size from scratch (after index.bin is loaded - it keeps 0 for folders). One pass from the end: children
+        // come after their parents, so an entry is complete before it's added to its parent. Caller holds the write lock (or owns the index).
+        public void SumFolderSizes()
+        {
+            var par = Parent; var sz = Size; var fl = Flags;
+            for (int i = 0; i < Count; i++) if ((fl[i] & FDir) != 0) sz[i] = 0;
+            for (int i = Count - 1; i >= 0; i--)
+            {
+                if ((fl[i] & FDeleted) != 0) continue;
+                int p = par[i]; if (p >= 0) sz[p] += sz[i];
+            }
+            Version++;
         }
         bool IsDriveName(int i) { return NameLen[i] == 2 && Fold[NameOff[i] + 1] == ':'; }
         // the attributes an entry was added with (for copying it into another index)
@@ -255,6 +277,7 @@ namespace HallowFind
         {
             if (!IsLive(i)) return;
             RemoveChildren(i);
+            if (!IsDir(i) && Size[i] != 0 && Parent[i] >= 0) AddUp(Parent[i], -Size[i]);   // (a folder's own total went with its children)
             Flags[i] |= FDeleted; Deleted++; if (IsDir(i)) Dirs--; else Files--;
             if ((Flags[i] & FRoot) != 0) Roots.Remove(i);
             if (IsDir(i)) DirVersion++;
@@ -262,6 +285,7 @@ namespace HallowFind
         }
         public void RemoveChildren(int i)
         {
+            if (IsDir(i) && Size[i] != 0) AddUp(i, -Size[i]);   // 1.5: what was under it comes off it and every folder above
             var stack = new Stack<int>();
             for (int c = FirstChild[i]; c >= 0; c = NextSibling[c]) stack.Push(c);
             while (stack.Count > 0)
@@ -282,7 +306,7 @@ namespace HallowFind
         }
         public void Update(int i, uint attrs, long size, int minutes)
         {
-            if (!IsDir(i)) Size[i] = size;
+            if (!IsDir(i)) { long was = Size[i]; Size[i] = size; if (size != was && Parent[i] >= 0) AddUp(Parent[i], size - was); }
             MTime[i] = minutes;
             byte f = (byte)(Flags[i] & ~(FHidden | FSystem));
             if ((attrs & Native.AttrHidden) != 0) f |= FHidden;
@@ -394,7 +418,7 @@ namespace HallowFind
                 WriteArr(w, ints, n * 4);
                 for (int i = 0; i < Count; i++) { int j = map[i]; if (j >= 0) bytes[j] = (byte)(Flags[i] & ~FWide); }
                 WriteArr(w, bytes, n);
-                for (int i = 0; i < Count; i++) { int j = map[i]; if (j >= 0) longs[j] = Size[i]; }
+                for (int i = 0; i < Count; i++) { int j = map[i]; if (j >= 0) longs[j] = (Flags[i] & FDir) != 0 ? 0 : Size[i]; }   // folders: 0, as before 1.5 (summed again on load)
                 WriteArr(w, longs, n * 8);
                 for (int i = 0; i < Count; i++) { int j = map[i]; if (j >= 0) ints[j] = MTime[i]; }
                 WriteArr(w, ints, n * 4);
@@ -491,6 +515,7 @@ namespace HallowFind
                     if (r.ReadInt32() != Magic) return null;
                     ix.PoolLen = (int)pool; ix.Count = n; ix.BuiltUtc = built; ix.BuildSeconds = secs;
                     ix.Relink();
+                    ix.SumFolderSizes();   // 1.5
                     return ix;
                 }
             }

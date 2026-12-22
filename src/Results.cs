@@ -34,6 +34,7 @@ namespace HallowFind
         public bool IsDir; public string Ext;
         public int Score;
         public List<string> Highlight; // words to show in bold in the title
+        public long FolderSize = -1;   // 1.5: a folder from the index: everything in it added up (-1 = not known)
         public string Search, SearchScope, SavedName;   // 1.4: a saved / recent search - Enter puts it in the box (and the folder chip)
         public bool SavedPinned;
         public string Hint { get { return Copy != null ? "Copy" : Hallow != null ? "Run" : Group == Groups.Web || Search != null ? "Search" : App != null ? "Run" : "Open"; } }
@@ -133,11 +134,13 @@ namespace HallowFind
         {
             lock (gate) return string.IsNullOrEmpty(scope) ? RunLocked(text ?? "") : RunScoped(text ?? "", scope);
         }
+        // 1.5: recently opened files rank a little higher in searches (only while "Remember what I open" is on)
+        Dictionary<string, int> Boosts(int nowMin) { return History == null || S == null || !S.RememberOpened ? null : History.RecentBoosts(nowMin); }
         SearchResults RunScoped(string text, string scope)
         {
             var r = new SearchResults { Text = text, Mode = "scoped", Scope = scope };
             var now = Now(); int nowMin = Native.Minutes(now.ToUniversalTime());
-            var q = FileQuery.Parse(text.Trim(), now); q.Scope = scope;
+            var q = FileQuery.Parse(text.Trim(), now); q.Scope = scope; q.Boost = Boosts(nowMin);
             r.Problems.AddRange(q.Problems);
             var ix = Index();
             if (ix == null) return r;
@@ -187,7 +190,7 @@ namespace HallowFind
             var words = FileQuery.Tokens(t.ToLowerInvariant()).Where(w => w.IndexOf(':') < 0 && !w.StartsWith("-")).ToList();
             var calc = Calc.Evaluate(t);
             if (calc != null) { r.Items.Add(CalcResult(calc)); r.GroupTotals[Groups.Calc] = 1; }
-            var q = FileQuery.Parse(t, now);
+            var q = FileQuery.Parse(t, now); q.Boost = Boosts(nowMin);
             r.Problems.AddRange(q.Problems);
             bool filtersOnly = q.HasFilters;
             // apps
@@ -419,9 +422,9 @@ namespace HallowFind
         {
             string ext = h.IsDir ? null : System.IO.Path.GetExtension(h.Name);
             var bits = new List<string> { string.IsNullOrEmpty(h.Folder) ? "Drive" : ShortPath(h.Folder, 56) };
-            if (!h.IsDir) bits.Add(Size(h.Size));
+            bits.Add(Size(h.Size));   // 1.5: a folder shows everything in it added up
             if (h.MTime > 0) bits.Add(Age(nowMin - h.MTime, h.MTime));
-            return new Result { Group = Groups.Files, Title = h.Name, Sub = string.Join("  ·  ", bits), Fa = FaFor(ext, h.IsDir), Target = h.FullPath, Path = h.FullPath, IsDir = h.IsDir, Ext = ext, Score = h.Score, Highlight = terms };
+            return new Result { Group = Groups.Files, Title = h.Name, Sub = string.Join("  ·  ", bits), Fa = FaFor(ext, h.IsDir), Target = h.FullPath, Path = h.FullPath, IsDir = h.IsDir, Ext = ext, Score = h.Score, Highlight = terms, FolderSize = h.IsDir ? h.Size : -1 };
         }
 
         // ---- a picked result: run it (and remember apps for the "recent" boost)
@@ -462,7 +465,8 @@ namespace HallowFind
             if (b < 1024) return b + " bytes";
             if (b < 1024 * 1024) return (b / 1024.0).ToString(b < 10 * 1024 ? "0.0" : "0", inv) + " KB";
             if (b < 1024L * 1024 * 1024) return (b / 1048576.0).ToString(b < 10L * 1048576 ? "0.0" : "0", inv) + " MB";
-            return (b / 1073741824.0).ToString(b < 10L * 1073741824 ? "0.0" : "0", inv) + " GB";
+            if (b < 1024L * 1024 * 1024 * 1024) return (b / 1073741824.0).ToString(b < 10L * 1073741824 ? "0.0" : "0", inv) + " GB";
+            return (b / 1099511627776.0).ToString(b < 10L * 1099511627776 ? "0.0" : "0", inv) + " TB";   // 1.5: a whole drive's folders
         }
         public static string Age(int minutes, int stamp)
         {

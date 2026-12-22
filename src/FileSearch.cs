@@ -7,6 +7,8 @@
 // carries each folder's match state down to its subfolders) - no folder-path strings are built. --in <folder> (a scope) keeps
 // only what's under one folder: also one pass from that folder's slot on. regex: runs .NET's Regex on the names with a
 // per-name timeout and a time budget for the whole search, so a runaway pattern can't freeze the search bar.
+// 1.5: ? / * inside a word (rep*rt, img_20??) are matched piece by piece on the same folded bytes - no name strings are built;
+// size: on folders uses their summed size; files you opened recently get a few extra points.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -49,24 +51,75 @@ namespace HallowFind
         public static TimeSpan RegexMatchTimeout = TimeSpan.FromMilliseconds(250);    // one name
         public const string RegexStoppedNote = "regex: took too long and was stopped - the results are partial (try a simpler pattern or add a filter)";
 
-        sealed class Term { public byte[] F; public string Text; public bool Ascii; }
-        static Term MakeTerm(string t) { bool a; var f = FileIndex.FoldText(t, out a); return new Term { F = f, Text = t, Ascii = a }; }
-
-        // first position of t in the name of entry i (folded bytes, then checked exactly for non-ASCII), or -1
-        static int Pos(FileIndex ix, int i, Term t)
+        // a word to find. 1.5: a word with ? / * in it is split at the *s into pieces (Segs) that must come in order; in a piece the
+        // folded '?' byte matches any one character (no file name can hold a ? or a *, so it can't stand for itself)
+        sealed class Term { public byte[] F; public string Text; public bool Ascii; public byte[][] Segs; public string[] SegText; }
+        const byte AnyByte = (byte)'?';
+        static Term MakeTerm(string t)
         {
+            bool a; var f = FileIndex.FoldText(t, out a); var term = new Term { F = f, Text = t, Ascii = a };
+            if (FileQuery.IsWild(t))
+            {
+                var parts = t.Split(new[] { '*' }, StringSplitOptions.RemoveEmptyEntries);
+                term.SegText = parts; term.Segs = new byte[parts.Length][];
+                for (int k = 0; k < parts.Length; k++) { bool x; term.Segs[k] = FileIndex.FoldText(parts[k], out x); }
+            }
+            return term;
+        }
+
+        // path terms stay plain text (the folder pass matches them literally)
+        static Term Literal(string t) { bool a; var f = FileIndex.FoldText(t, out a); return new Term { F = f, Text = t, Ascii = a }; }
+        static int Pos(FileIndex ix, int i, Term t) { int end; return PosEnd(ix, i, t, out end); }
+        // first position of t in the name of entry i (folded bytes, then checked exactly for non-ASCII), or -1; `end` = just after the match
+        static int PosEnd(FileIndex ix, int i, Term t, out int end)
+        {
+            if (t.Segs != null) return WildPos(ix, i, t, out end);
+            end = -1;
             int off = ix.NameOff[i], len = ix.NameLen[i]; var f = ix.Fold; var tb = t.F; int m = tb.Length;
-            if (m == 0) return 0; if (m > len) return -1;
-            byte first = tb[0]; int end = off + len - m;
-            for (int p = off; p <= end; p++)
+            if (m == 0) { end = 0; return 0; }
+            if (m > len) return -1;
+            byte first = tb[0]; int last = off + len - m;
+            for (int p = off; p <= last; p++)
             {
                 if (f[p] != first) continue;
                 int k = 1; while (k < m && f[p + k] == tb[k]) k++;
                 if (k < m) continue;
                 if (!t.Ascii && !Exact(ix, i, p - off, t.Text)) continue;
+                end = p - off + m;
                 return p - off;
             }
             return -1;
+        }
+        // 1.5: the pieces of a wildcard word, each found leftmost after the one before (that is always enough: an earlier piece ending
+        // sooner only leaves more room for the rest). Straight on the folded bytes - no strings are made.
+        static int WildPos(FileIndex ix, int i, Term t, out int end)
+        {
+            end = -1;
+            int off = ix.NameOff[i], len = ix.NameLen[i], stop = off + len, at = off, start = -1; var f = ix.Fold;
+            var segs = t.Segs;
+            for (int s = 0; s < segs.Length; s++)
+            {
+                var sb = segs[s]; int m = sb.Length, last = stop - m, found = -1;
+                byte first = sb[0]; bool anyFirst = first == AnyByte;
+                for (int p = at; p <= last; p++)
+                {
+                    if (!anyFirst && f[p] != first) continue;
+                    int k = 1; while (k < m && (sb[k] == AnyByte || f[p + k] == sb[k])) k++;
+                    if (k < m) continue;
+                    if (!t.Ascii && !ExactSeg(ix, i, p - off, t.SegText[s])) continue;
+                    found = p; break;
+                }
+                if (found < 0) return -1;
+                if (start < 0) start = found - off;
+                at = found + m;
+            }
+            end = at - off;
+            return start;
+        }
+        static bool ExactSeg(FileIndex ix, int i, int at, string seg)
+        {
+            for (int k = 0; k < seg.Length; k++) if (seg[k] != '?' && char.ToLowerInvariant(ix.CharAt(i, at + k)) != seg[k]) return false;
+            return true;
         }
         static bool Exact(FileIndex ix, int i, int at, string t)
         {
@@ -180,7 +233,7 @@ namespace HallowFind
             return s;
         }
 
-        struct Cand { public int Id, Score; }
+        struct Cand { public int Id, Score, Len; }
 
         public static FileHits Run(FileIndex ix, FileQuery q, int max, int nowMinutes, SearchCache cache)
         {
@@ -193,7 +246,7 @@ namespace HallowFind
             {
                 var terms = q.Terms.Select(MakeTerm).ToArray();
                 var nots = q.NotTerms.Select(MakeTerm).ToArray();
-                var pathTerms = q.PathTerms.Select(MakeTerm).ToArray();
+                var pathTerms = q.PathTerms.Select(Literal).ToArray();
                 byte[][] exts = q.Exts == null ? null : q.Exts.Select(e => { bool a; return FileIndex.FoldText(e, out a); }).ToArray();
                 // per folder: does its path contain each path / in term
                 var allTerms = q.PathTerms.Concat(q.InTerms).ToList();
@@ -205,7 +258,7 @@ namespace HallowFind
                     var t = allTerms[k];
                     dirHas[k] = Folders(ix, t, false);
                     int cut = k < q.PathTerms.Count ? t.LastIndexOf('\\') : -1;
-                    if (cut >= 0) { endsHead[k] = Folders(ix, t.Substring(0, cut), true); tails[k] = MakeTerm(t.Substring(cut + 1)); }
+                    if (cut >= 0) { endsHead[k] = Folders(ix, t.Substring(0, cut), true); tails[k] = Literal(t.Substring(cut + 1)); }
                 }
                 int nPath = q.PathTerms.Count;
                 // --in <folder>
@@ -215,6 +268,14 @@ namespace HallowFind
                     scopeId = ix.Find(q.Scope);
                     if (scopeId < 0 || !ix.IsDir(scopeId)) { res.ScopeMissing = true; return res; }
                     scope = InScope(ix, scopeId);
+                }
+                // 1.5: files you opened recently rank a little higher (their paths looked up once, here)
+                Dictionary<int, int> boost = null;
+                if (q.Boost != null && q.Boost.Count > 0)
+                {
+                    boost = new Dictionary<int, int>();
+                    foreach (var kv in q.Boost) { int bid = ix.Find(kv.Key); if (bid >= 0) boost[bid] = kv.Value; }
+                    if (boost.Count == 0) boost = null;
                 }
                 bool refine = cache != null && cache.CanRefine(ix, q);
                 int[] cands = refine ? cache.Matches : null;
@@ -229,7 +290,7 @@ namespace HallowFind
                 {
                     var heap = new List<Cand>(max + 1); int n = 0, rxCount = 0;
                     int start = Math.Max(b * Block, startAt), end = Math.Min(total, b * Block + Block);
-                    var posBuf = new int[terms.Length];
+                    var posBuf = new int[terms.Length]; var endBuf = new int[terms.Length];
                     for (int k = start; k < end; k++)
                     {
                         int i = refine ? cands[k] : k;
@@ -240,13 +301,13 @@ namespace HallowFind
                         if (q.FoldersOnly && !dir) continue;
                         if (q.FilesOnly && dir) continue;
                         if ((fl & FileIndex.FRoot) != 0 && terms.Length == 0) continue;
-                        if (q.MinSize >= 0 && (dir || ix.Size[i] < q.MinSize)) continue;
-                        if (q.MaxSize >= 0 && (dir || ix.Size[i] > q.MaxSize)) continue;
+                        if (q.MinSize >= 0 && ix.Size[i] < q.MinSize) continue;   // 1.5: a folder is as big as everything in it (files only unless folder:)
+                        if (q.MaxSize >= 0 && ix.Size[i] > q.MaxSize) continue;
                         if (q.MinTime >= 0 && ix.MTime[i] < q.MinTime) continue;
                         if (q.MaxTime >= 0 && ix.MTime[i] > q.MaxTime) continue;
                         if (exts != null && (dir || !ExtIs(ix, i, exts))) continue;
                         bool ok = true;
-                        for (int t = 0; t < terms.Length && ok; t++) { posBuf[t] = Pos(ix, i, terms[t]); if (posBuf[t] < 0) ok = false; }
+                        for (int t = 0; t < terms.Length && ok; t++) { posBuf[t] = PosEnd(ix, i, terms[t], out endBuf[t]); if (posBuf[t] < 0) ok = false; }
                         if (!ok) continue;
                         for (int t = 0; t < nots.Length && ok; t++) if (Pos(ix, i, nots[t]) >= 0) ok = false;
                         if (!ok) continue;
@@ -275,8 +336,9 @@ namespace HallowFind
                             if (!m) continue;
                         }
                         dest[start + n++] = i;
-                        int sc = Score(ix, i, terms, posBuf, nowMinutes);
-                        Push(heap, new Cand { Id = i, Score = sc }, max);
+                        int sc = Score(ix, i, terms, posBuf, endBuf, nowMinutes);
+                        if (boost != null) { int bv; if (boost.TryGetValue(i, out bv)) sc += bv; }   // 1.5: files you opened lately
+                        Push(heap, new Cand { Id = i, Score = sc, Len = ix.NameLen[i] }, max);
                     }
                     counts[b] = n; heaps[b] = heap;
                 });
@@ -323,7 +385,8 @@ namespace HallowFind
             while (i > 0) { int p = (i - 1) / 2; if (!Better(h[p], h[i])) break; var t = h[p]; h[p] = h[i]; h[i] = t; i = p; }
         }
         // a ranks at least as high as b
-        static bool Better(Cand a, Cand b) { return a.Score > b.Score || (a.Score == b.Score && a.Id < b.Id); }
+        // (the same order as the final sort - 1.5: shorter names first on a tie here too, so the blocks a search is split into can't change the top)
+        static bool Better(Cand a, Cand b) { return a.Score > b.Score || (a.Score == b.Score && (a.Len < b.Len || (a.Len == b.Len && a.Id < b.Id))); }
         static void Down(List<Cand> h, int i)
         {
             for (; ; )
@@ -336,15 +399,16 @@ namespace HallowFind
             }
         }
 
-        static int Score(FileIndex ix, int i, Term[] terms, int[] pos, int now)
+        // pos / end: where each word's match starts and ends (1.5: a wildcard word's match can be any length, so its span is used)
+        static int Score(FileIndex ix, int i, Term[] terms, int[] pos, int[] end, int now)
         {
             int len = ix.NameLen[i]; int s = 0; byte fl = ix.Flags[i];
             if (terms.Length > 0)
             {
-                int tl = 0; foreach (var t in terms) tl += t.F.Length;
+                int tl = 0; for (int k = 0; k < terms.Length; k++) tl += end[k] - pos[k];
                 int p0 = pos[0];
-                if (terms.Length == 1 && len == terms[0].F.Length) s += 1000;
-                else if (terms.Length == 1 && p0 == 0 && StemLen(ix, i) == terms[0].F.Length) s += 850;
+                if (terms.Length == 1 && p0 == 0 && end[0] == len) s += 1000;
+                else if (terms.Length == 1 && p0 == 0 && StemLen(ix, i) == end[0]) s += 850;
                 if (p0 == 0) s += 400; else if (Boundary(ix, i, p0)) s += 150;
                 for (int k = 1; k < terms.Length; k++) if (Boundary(ix, i, pos[k])) s += 100;
                 s -= Math.Min(60, len - tl);

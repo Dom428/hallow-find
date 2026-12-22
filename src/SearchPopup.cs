@@ -492,7 +492,7 @@ namespace HallowFind
         {
             tb.Inlines.Clear(); text = text ?? "";
             var marks = new bool[text.Length]; var low = text.ToLowerInvariant();
-            if (words != null) foreach (var w in words) { if (string.IsNullOrEmpty(w)) continue; int p = low.IndexOf(w, StringComparison.Ordinal); if (p >= 0) for (int k = p; k < p + w.Length && k < marks.Length; k++) marks[k] = true; }
+            if (words != null) foreach (var w in words) { if (string.IsNullOrEmpty(w)) continue; MarkWord(low, w, marks); }
             int i = 0;
             while (i < text.Length)
             {
@@ -500,6 +500,25 @@ namespace HallowFind
                 var run = new Run(text.Substring(i, j - i));
                 if (marks[i]) run.FontWeight = FontWeights.Bold;
                 tb.Inlines.Add(run); i = j;
+            }
+        }
+        // a word's letters in bold; 1.5: a wildcard word (rep*rt) marks the letters it matched (not what * or ? stood for)
+        public static void MarkWord(string low, string w, bool[] marks)
+        {
+            if (!FileQuery.IsWild(w)) { int p = low.IndexOf(w, StringComparison.Ordinal); if (p >= 0) for (int k = p; k < p + w.Length && k < marks.Length; k++) marks[k] = true; return; }
+            int end, start = FileQuery.WildFind(low, w, out end); if (start < 0) return;
+            // walk the pieces again from the start to mark just the letters
+            int at = start;
+            foreach (var seg in w.Split('*'))
+            {
+                if (seg.Length == 0) continue;
+                for (int s = at; s + seg.Length <= low.Length; s++)
+                {
+                    int k = 0; while (k < seg.Length && (seg[k] == '?' || seg[k] == low[s + k])) k++;
+                    if (k < seg.Length) continue;
+                    for (int j = 0; j < seg.Length; j++) if (seg[j] != '?' && s + j < marks.Length) marks[s + j] = true;
+                    at = s + seg.Length; break;
+                }
             }
         }
         void Select(int i)
@@ -730,7 +749,7 @@ namespace HallowFind
             else if (p.Missing) fact("", "It isn't there any more.");
             else
             {
-                if (p.IsDir) { if (p.Items >= 0) fact("Items", p.Items.ToString("#,0", inv)); }
+                if (p.IsDir) { if (p.Items >= 0) fact("Items", p.Items.ToString("#,0", inv)); if (r.FolderSize >= 0) fact("Size", Searcher.Size(r.FolderSize) + "  (everything in it)"); }   // 1.5
                 else if (p.Size >= 0) fact("Size", Searcher.Size(p.Size) + (p.Size >= 1024 ? "  (" + p.Size.ToString("#,0", inv) + " bytes)" : ""));
                 if (p.Modified.HasValue) fact("Modified", p.Modified.Value.ToString("yyyy-MM-dd  HH:mm", inv));
                 if (p.Created.HasValue) fact("Created", p.Created.Value.ToString("yyyy-MM-dd  HH:mm", inv));

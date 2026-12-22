@@ -43,6 +43,9 @@ namespace HallowFind
                 shot("ext:pdf invoice", "filters");
                 shot("regex:^invoice-10\\d[0-4]\\.pdf$", "regex");
                 shot("notpad", "fuzzy");
+                // 1.5: folder sizes (size: on folders, sizes on the folder rows) and wildcards inside words
+                shot("folder: size:>1gb", "folder-sizes");
+                shot("b?ck*2026", "wildcard");
                 c.Index.SnapWalking(true, 812344, 0, "C:");
                 shot("budget 2026", "indexing");
                 c.Index.SnapReady(sample);
@@ -52,7 +55,8 @@ namespace HallowFind
                 shot("website\\readme.md", "preview-text");
                 shot("server.cs", "preview-longlines");
                 shot("aurora", "preview-image");
-                shot("invoices", "preview-folder");
+                // (1.4 put a saved search on top for "invoices" - pick the folder row, whose size 1.5 shows in the pane)
+                p.Text = "invoices"; p.Run(); p.SelectIndex(p.Last.Items.FindIndex(x => x.IsDir)); Snap.Save(p, Path.Combine(dir, "popup-preview-folder-" + look + ".png"), p.Width, 0);
                 p.PreviewOn = false;
                 p.Close();
 

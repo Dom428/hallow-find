@@ -72,6 +72,7 @@ namespace HallowFind.Tests
                 Tests12.All(Ok);   // tests\FindTests12.cs (1.2)
                 LongPathEvents();  // 1.3: renames with paths over 260 characters no longer close the app
                 Tests14.All(Ok);   // tests\FindTests14.cs (1.4: documents inside files, saved and recent searches)
+                Tests15.All(Ok);   // tests\FindTests15.cs (1.5: folder sizes, wildcards inside words, recently opened files in ranking)
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -190,11 +191,13 @@ namespace HallowFind.Tests
             Ok(Until(() => Has(s, @"Docs\new-plan.txt"), 6000), "watcher: a new file appears in the index");
             File.WriteAllBytes(Path.Combine(Root, @"Docs\new-plan.txt"), new byte[4321]);
             Ok(Until(() => SizeOf(s, @"Docs\new-plan.txt") == 4321, 6000), "watcher: a changed file gets its new size");
+            Ok(Until(() => SizeOf(s, "Docs") == DiskSize("Docs") && SizeOf(s, "") == DiskSize(""), 6000), "1.5: the folder above (and the root) add up the new size: Docs " + SizeOf(s, "Docs") + " = disk " + DiskSize("Docs"));
             File.Move(Path.Combine(Root, @"Docs\new-plan.txt"), Path.Combine(Root, @"Docs\renamed-plan.txt"));
             madeFiles.Remove(Path.Combine(Root, @"Docs\new-plan.txt")); madeFiles.Add(Path.Combine(Root, @"Docs\renamed-plan.txt"));
             Ok(Until(() => Has(s, @"Docs\renamed-plan.txt") && !Has(s, @"Docs\new-plan.txt"), 6000), "watcher: a rename replaces the old name");
             File.Delete(Path.Combine(Root, @"Docs\renamed-plan.txt")); madeFiles.Remove(Path.Combine(Root, @"Docs\renamed-plan.txt"));
             Ok(Until(() => !Has(s, @"Docs\renamed-plan.txt"), 6000), "watcher: a deleted file leaves the index");
+            Ok(Until(() => SizeOf(s, "Docs") == DiskSize("Docs"), 6000), "1.5: a deleted file comes off its folder's size");
             // a new folder with files in it (made quickly - the folder is listed when it's noticed)
             F(@"Music\Album\one.mp3", 1); F(@"Music\Album\two.mp3", 2); F(@"Music\Album\Disc 2\three.mp3", 3);
             Ok(Until(() => Has(s, @"Music\Album\Disc 2\three.mp3") && Has(s, @"Music\Album\one.mp3"), 6000), "watcher: a new folder comes with everything in it");
@@ -212,6 +215,7 @@ namespace HallowFind.Tests
             foreach (var f in new[] { @"Music\Album 2\Disc 2\three.mp3", @"Music\Album 2\one.mp3", @"Music\Album 2\two.mp3" }) Del(f);
             DelDir(@"Music\Album 2\Disc 2"); DelDir(@"Music\Album 2");
             Ok(Until(() => !Has(s, @"Music\Album 2") && !Has(s, @"Music\Album 2\one.mp3"), 6000), "watcher: a deleted folder and its contents leave the index");
+            Ok(Until(() => SizeOf(s, "Music") == DiskSize("Music"), 6000), "1.5: a deleted folder's total comes off the folder above");
             // excluded folders stay out even when they change
             F(@"Secret\new-secret.txt", 1);
             Thread.Sleep(1200);
@@ -232,6 +236,8 @@ namespace HallowFind.Tests
             for (int i = 0; i < madeFiles.Count; i++) if (madeFiles[i].StartsWith(from, StringComparison.OrdinalIgnoreCase)) madeFiles[i] = to + madeFiles[i].Substring(from.Length);
             for (int i = 0; i < madeDirs.Count; i++) { if (madeDirs[i].StartsWith(from, StringComparison.OrdinalIgnoreCase)) madeDirs[i] = to + madeDirs[i].Substring(from.Length); else if (madeDirs[i].Equals(from.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) madeDirs[i] = to.TrimEnd('\\'); }
         }
+        // 1.5: what the files under a folder of the test tree add up to on disk (Secret\ is left out of the index)
+        static long DiskSize(string rel) { long t = 0; foreach (var p in Directory.GetFiles(Path.Combine(Root, rel), "*", SearchOption.AllDirectories)) if (!p.StartsWith(Path.Combine(Root, "Secret") + "\\", StringComparison.OrdinalIgnoreCase)) t += new FileInfo(p).Length; return t; }
         static void Del(string rel) { var p = Path.Combine(Root, rel); File.Delete(p); madeFiles.Remove(p); }
         static void DelDir(string rel) { var p = Path.Combine(Root, rel); Directory.Delete(p); madeDirs.RemoveAll(x => x.Equals(p, StringComparison.OrdinalIgnoreCase)); }
 

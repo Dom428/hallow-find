@@ -101,6 +101,20 @@ namespace HallowFind
         // how often, fading with age: a week halves it
         public static double Frecency(Opened o, int nowMin) { double days = Math.Max(0, nowMin - o.Last) / 1440.0; return o.Count * Math.Pow(0.5, days / 7.0); }
 
+        // 1.5: files you opened, as extra ranking points for searches - a little, so a good name match still wins: 40 + 60 per
+        // (fading) open, at most 150; ones that have faded right out (months ago, once) get nothing
+        public const int BoostMax = 150;
+        public Dictionary<string, int> RecentBoosts(int nowMin)
+        {
+            var d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            lock (gate)
+                foreach (var o in Data.Files)
+                {
+                    double f = Frecency(o, nowMin); if (f < 0.02) continue;
+                    d[o.Path] = (int)Math.Min(BoostMax, Math.Round(40 + 60 * f));
+                }
+            return d;
+        }
         public List<Opened> RecentFiles(int max, Func<string, bool> exists)
         {
             lock (gate) return Data.Files.OrderByDescending(x => x.Last).Where(x => exists(x.Path)).Take(max).ToList();
