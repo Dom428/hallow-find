@@ -3,6 +3,8 @@
 // small reader of its own (objects, object streams, Flate streams, the pages' fonts and their ToUnicode maps, the text operators).
 // Nothing new to install, nothing runs: macros, embedded objects and pictures are never touched. Limits: encrypted PDFs, scanned
 // PDFs (pictures of text) and text drawn in Form XObjects aren't read; fonts with no ToUnicode map fall back to Windows-1252.
+// 1.6: OpenDocument (.odt / .ods / .odp: content.xml, the same XmlReader rules) and Word 97-2003 .doc / Excel 97-2003 .xls through a
+// compound file reader (Cfb) that checks every offset, chain and size; encrypted files and Word 6/95, Excel 5/95 are left alone.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -17,7 +19,7 @@ namespace HallowFind
 {
     public static class DocText
     {
-        public static readonly HashSet<string> Exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".xlsx", ".pptx", ".pdf" };
+        public static readonly HashSet<string> Exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".xlsx", ".pptx", ".pdf", ".odt", ".ods", ".odp", ".doc", ".xls" };   // 1.6: OpenDocument, old Word / Excel
         public const int SizeFactor = 8;                         // documents are compressed: they may be this many times the text size cap
         public const int MaxChars = 2 * 1024 * 1024;              // the most text taken from one document
         const long MaxPart = 64L * 1024 * 1024;                   // the biggest XML part / inflated stream read (zip bombs stop here)
@@ -37,7 +39,11 @@ namespace HallowFind
         public static List<string> FromBytes(string ext, byte[] data)
         {
             string text;
-            try { text = ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase) ? Pdf.Text(data) : Office(ext.ToLowerInvariant(), data); }
+            try
+            {
+                var e = ext.ToLowerInvariant();
+                text = e == ".pdf" ? Pdf.Text(data) : e == ".odt" || e == ".ods" || e == ".odp" ? OpenDocument(data) : e == ".doc" ? OldOffice.WordText(data) : e == ".xls" ? OldOffice.XlsText(data) : Office(e, data);
+            }
             catch { return null; }
             if (text == null) return null;
             if (text.Length > MaxChars) text = text.Substring(0, MaxChars);
@@ -107,6 +113,296 @@ namespace HallowFind
                 }
             }
             return sb.ToString();
+        }
+
+        // ---- 1.6: OpenDocument (.odt / .ods / .odp, what LibreOffice writes): a zip with the text in content.xml - paragraphs and
+        // headings (text:p / text:h; in a spreadsheet each cell has its own), text:s = spaces, text:tab, text:line-break. Deleted
+        // text kept for tracked changes is left out. Same plain XmlReader as above: no DTDs, nothing outside the file is fetched.
+        static string OpenDocument(byte[] data)
+        {
+            using (var zip = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read))
+            {
+                var e = zip.GetEntry("content.xml");
+                if (e == null || e.Length > MaxPart) return null;
+                var sb = new StringBuilder();
+                var xs = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreProcessingInstructions = true };
+                using (var s = e.Open())
+                using (var r = XmlReader.Create(s, xs))
+                {
+                    bool inBody = false;
+                    bool moved = false;
+                    while (moved || r.Read())
+                    {
+                        moved = false;
+                        if (r.NodeType == XmlNodeType.Element)
+                        {
+                            var ln = r.LocalName;
+                            if (ln == "body") inBody = true;
+                            else if (ln == "tracked-changes" || ln == "notes-configuration") { if (!r.IsEmptyElement) { r.Skip(); moved = true; } continue; }
+                            else if (ln == "s" || ln == "tab") sb.Append(' ');
+                            else if (ln == "line-break") sb.Append('\n');
+                        }
+                        else if (r.NodeType == XmlNodeType.EndElement) { var ln = r.LocalName; if (ln == "p" || ln == "h") sb.Append('\n'); }
+                        else if (inBody && (r.NodeType == XmlNodeType.Text || r.NodeType == XmlNodeType.CDATA || r.NodeType == XmlNodeType.SignificantWhitespace)) sb.Append(r.Value);
+                        if (sb.Length > MaxChars) break;
+                    }
+                }
+                return sb.ToString();
+            }
+        }
+    }
+
+    // ---- 1.6: old binary Word (.doc) and Excel (.xls) files - the Office 97-2003 formats. Both are "compound files" (a little FAT
+    // file system inside one file, read by Cfb below). Only the text is read, and only in the plain cases: Word's main text through
+    // its piece table (FIB -> CLX -> PlcPcd: each piece is 8-bit Windows-1252 or UTF-16), Excel's shared strings (SST + CONTINUE),
+    // labels and sheet names. Encrypted files, Word 6/95 and Excel 5/95 files, and anything that doesn't add up are skipped (null)
+    // rather than guessed at; every offset and length is checked against the data first. Macros and embedded objects are never read.
+    public static class OldOffice
+    {
+        static readonly Encoding Win1252 = Encoding.GetEncoding(1252);
+        static int I32(byte[] b, int o) { return b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24; }
+        static int U16(byte[] b, int o) { return b[o] | b[o + 1] << 8; }
+
+        public static string WordText(byte[] data)
+        {
+            var cf = Cfb.Open(data); if (cf == null) return null;
+            var wd = cf.Stream("WordDocument"); if (wd == null || wd.Length < 0x1AA) return null;
+            if (U16(wd, 0) != 0xA5EC) return null;               // not a Word 97+ document (Word 6/95 has other values here)
+            int flags = U16(wd, 0x0A);
+            if ((flags & 0x0100) != 0) return null;               // fEncrypted (XOR-obfuscated or RC4 - either way not ours to read)
+            if (U16(wd, 0x20) < 14 || U16(wd, 0x3E) < 22 || U16(wd, 0x98) < 0x5D) return null;   // csw / cslw / cbRgFcLcb: the FIB is shorter than Word 97's
+            var table = cf.Stream((flags & 0x0200) != 0 ? "1Table" : "0Table"); if (table == null) return null;
+            int ccpText = I32(wd, 0x4C);                          // characters in the main text (headers, notes ... come after it)
+            int fcClx = I32(wd, 0x1A2), lcbClx = I32(wd, 0x1A6);
+            if (ccpText < 0 || fcClx < 0 || lcbClx <= 0 || (long)fcClx + lcbClx > table.Length) return null;
+            // the CLX: Prc blocks (formatting, skipped), then the Pcdt (0x02) with the piece table
+            int p = fcClx, end = fcClx + lcbClx;
+            while (p < end && table[p] == 0x01) { if (p + 3 > end) return null; p += 3 + U16(table, p + 1); }
+            if (p + 5 > end || table[p] != 0x02) return null;
+            int lcb = I32(table, p + 1); p += 5;
+            if (lcb < 16 || (long)p + lcb > end || (lcb - 4) % 12 != 0) return null;
+            int n = (lcb - 4) / 12;
+            var sb = new StringBuilder(Math.Min(ccpText, DocText.MaxChars));
+            for (int k = 0; k < n && sb.Length < ccpText && sb.Length < DocText.MaxChars; k++)
+            {
+                int cpA = I32(table, p + 4 * k), cpB = I32(table, p + 4 * (k + 1));
+                if (cpA < 0 || cpB < cpA) return null;
+                int pcd = p + 4 * (n + 1) + 8 * k;
+                uint fcRaw = (uint)I32(table, pcd + 2);
+                bool compressed = (fcRaw & 0x40000000) != 0; long fc = fcRaw & 0x3FFFFFFF;
+                int count = Math.Min(cpB - cpA, ccpText - sb.Length);
+                if (compressed)
+                {
+                    fc /= 2; if (fc + count > wd.Length) return null;
+                    sb.Append(Win1252.GetString(wd, (int)fc, count));
+                }
+                else
+                {
+                    if (fc + 2L * count > wd.Length) return null;
+                    sb.Append(Encoding.Unicode.GetString(wd, (int)fc, 2 * count));
+                }
+            }
+            return CleanWord(sb.ToString());
+        }
+        // Word's special characters: paragraph / cell / line / page marks become new lines; a field's code (between 0x13 and 0x14)
+        // is dropped, its shown result (0x14 .. 0x15) kept; other control characters go
+        public static string CleanWord(string s)
+        {
+            var sb = new StringBuilder(s.Length); int fieldCode = 0;
+            var depth = new Stack<bool>();   // per open field: still in its code part
+            foreach (var c in s)
+            {
+                if (c == '\x13') { depth.Push(true); fieldCode++; continue; }
+                if (c == '\x14') { if (depth.Count > 0 && depth.Peek()) { depth.Pop(); depth.Push(false); fieldCode--; } continue; }
+                if (c == '\x15') { if (depth.Count > 0) { if (depth.Pop()) fieldCode--; } continue; }
+                if (fieldCode > 0) continue;
+                if (c == '\r' || c == '\x07' || c == '\x0B' || c == '\x0C' || c == '\n') sb.Append('\n');
+                else if (c == '\t') sb.Append(' ');
+                else if (c < ' ') continue;
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        // Excel 97-2003: the Workbook stream is a list of records (type, length, data)
+        public static string XlsText(byte[] data)
+        {
+            var cf = Cfb.Open(data); if (cf == null) return null;
+            var wb = cf.Stream("Workbook"); if (wb == null) return null;   // ("Book" = Excel 5/95: not read)
+            var sb = new StringBuilder(); int pos = 0; bool first = true;
+            while (pos + 4 <= wb.Length && sb.Length < DocText.MaxChars)
+            {
+                int type = U16(wb, pos), len = U16(wb, pos + 2), body = pos + 4;
+                if (body + len > wb.Length) break;
+                if (first) { if (type != 0x0809 || len < 4 || U16(wb, body) != 0x0600) return null; first = false; }   // BOF, BIFF8
+                if (type == 0x002F) return null;                   // FILEPASS: encrypted
+                if (type == 0x0085 && len > 8) { int at = body + 6; string name; if (ShortString(wb, ref at, body + len, out name)) sb.Append(name).Append('\n'); }   // BOUNDSHEET: a sheet's name
+                else if (type == 0x0204 && len > 8) { int at = body + 6; string v; if (LongString(wb, ref at, body + len, out v)) sb.Append(v).Append('\n'); }   // LABEL
+                else if (type == 0x00FC)
+                {
+                    // SST: the shared strings - the record and the CONTINUE records after it are one run of bytes, except that a string
+                    // whose characters go on in the next record starts that record with a fresh "16-bit?" flag byte
+                    var segs = new List<KeyValuePair<int, int>> { new KeyValuePair<int, int>(body, len) };
+                    int q = body + len;
+                    while (q + 4 <= wb.Length && U16(wb, q) == 0x003C) { int l2 = U16(wb, q + 2); if (q + 4 + l2 > wb.Length) break; segs.Add(new KeyValuePair<int, int>(q + 4, l2)); q += 4 + l2; }
+                    Sst(wb, segs, sb);
+                    pos = q; continue;
+                }
+                pos = body + len;
+            }
+            return sb.ToString();
+        }
+        // ShortXLUnicodeString: 1-byte length, flags, characters
+        static bool ShortString(byte[] b, ref int at, int end, out string s)
+        {
+            s = null; if (at + 2 > end) return false;
+            int cch = b[at], fl = b[at + 1]; at += 2;
+            int bytes = (fl & 1) != 0 ? 2 * cch : cch; if (at + bytes > end) return false;
+            s = (fl & 1) != 0 ? Encoding.Unicode.GetString(b, at, bytes) : Win1252.GetString(b, at, bytes); at += bytes; return true;
+        }
+        // XLUnicodeString: 2-byte length, flags, characters
+        static bool LongString(byte[] b, ref int at, int end, out string s)
+        {
+            s = null; if (at + 3 > end) return false;
+            int cch = U16(b, at), fl = b[at + 2]; at += 3;
+            int bytes = (fl & 1) != 0 ? 2 * cch : cch; if (at + bytes > end) return false;
+            s = (fl & 1) != 0 ? Encoding.Unicode.GetString(b, at, bytes) : Win1252.GetString(b, at, bytes); at += bytes; return true;
+        }
+        // reads the SST's strings (XLUnicodeRichExtendedString) across its records
+        static void Sst(byte[] b, List<KeyValuePair<int, int>> segs, StringBuilder sb)
+        {
+            int seg = 0, at = segs[0].Key, segEnd = segs[0].Key + segs[0].Value;
+            Func<bool> nextSeg = () => { seg++; if (seg >= segs.Count) return false; at = segs[seg].Key; segEnd = at + segs[seg].Value; return true; };
+            // n bytes of plain data (they may run on into the next record)
+            Func<int, bool> skip = n => { while (n > 0) { int k = Math.Min(n, segEnd - at); at += k; n -= k; if (n > 0 && !nextSeg()) return false; } return true; };
+            Func<int, int> rd = n => { int v = 0; for (int k = 0; k < n; k++) { if (at >= segEnd && !nextSeg()) return -1; v |= b[at++] << (8 * k); } return v; };
+            if (rd(4) < 0) return; int unique = rd(4); if (unique < 0) return;
+            for (int i = 0; i < unique && sb.Length < DocText.MaxChars; i++)
+            {
+                int cch = rd(2), fl = rd(1); if (cch < 0 || fl < 0) return;
+                int runs = 0, ext = 0;
+                if ((fl & 8) != 0) { runs = rd(2); if (runs < 0) return; }
+                if ((fl & 4) != 0) { ext = rd(4); if (ext < 0) return; }
+                bool wide = (fl & 1) != 0; var chars = new StringBuilder(cch);
+                while (chars.Length < cch)
+                {
+                    if (at >= segEnd) { if (!nextSeg()) return; wide = (b[at++] & 1) != 0; }   // continued in the next record: a new flag byte
+                    int left = cch - chars.Length;
+                    if (wide) { int k = Math.Min(left, (segEnd - at) / 2); if (k <= 0) return; chars.Append(Encoding.Unicode.GetString(b, at, 2 * k)); at += 2 * k; }
+                    else { int k = Math.Min(left, segEnd - at); chars.Append(Win1252.GetString(b, at, k)); at += k; }
+                }
+                sb.Append(chars).Append('\n');
+                if (!skip(4 * runs) || ext < 0 || !skip(ext)) return;
+            }
+        }
+    }
+
+    // ---- 1.6: a compound file (OLE structured storage) reader: header, FAT (with DIFAT), directory, mini stream. Read-only, from
+    // memory; every sector chain is followed at most once per sector (no loops) and every stream is capped (Cfb.MaxStream).
+    public sealed class Cfb
+    {
+        public const long MaxStream = 64L * 1024 * 1024;
+        byte[] d; int shift, miniShift; uint cutoff; int[] fat, miniFat; byte[] mini;
+        readonly Dictionary<string, KeyValuePair<int, long>> entries = new Dictionary<string, KeyValuePair<int, long>>(StringComparer.OrdinalIgnoreCase);
+        const int EndOfChain = -2, FreeSect = -1;
+        static int I32(byte[] b, long o) { return b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24; }
+
+        public IEnumerable<string> Names { get { return entries.Keys; } }
+        // null = not a compound file, or one that doesn't add up
+        public static Cfb Open(byte[] data)
+        {
+            try
+            {
+                if (data == null || data.Length < 1024) return null;
+                var sig = new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+                for (int i = 0; i < 8; i++) if (data[i] != sig[i]) return null;
+                var c = new Cfb { d = data };
+                c.shift = data[0x1E] | data[0x1F] << 8; c.miniShift = data[0x20] | data[0x21] << 8;
+                if ((c.shift != 9 && c.shift != 12) || c.miniShift != 6) return null;
+                int nFat = I32(data, 0x2C), firstDir = I32(data, 0x30), firstMiniFat = I32(data, 0x3C), nMiniFat = I32(data, 0x40), firstDifat = I32(data, 0x44), nDifat = I32(data, 0x48);
+                c.cutoff = (uint)I32(data, 0x38); if (c.cutoff != 4096) return null;
+                int sectors = (int)Math.Min(int.MaxValue, (data.Length >> c.shift));   // (the header is one sector's worth, so sectors 0 .. sectors-2 exist)
+                if (nFat < 1 || nFat > sectors || nDifat < 0 || nDifat > sectors) return null;
+                // the FAT's own sectors: 109 in the header, the rest in DIFAT sectors
+                var fatSecs = new List<int>();
+                for (int i = 0; i < 109 && fatSecs.Count < nFat; i++) fatSecs.Add(I32(data, 0x4C + 4 * i));
+                int per = (1 << c.shift) / 4, ds = firstDifat; var seen = new HashSet<int>();
+                while (fatSecs.Count < nFat && ds >= 0)
+                {
+                    if (!seen.Add(ds) || !c.Has(ds)) return null;
+                    long o = c.Off(ds);
+                    for (int i = 0; i < per - 1 && fatSecs.Count < nFat; i++) fatSecs.Add(I32(data, o + 4 * i));
+                    ds = I32(data, o + 4 * (per - 1));
+                }
+                if (fatSecs.Count < nFat) return null;
+                c.fat = new int[nFat * per];
+                for (int k = 0; k < nFat; k++)
+                {
+                    if (!c.Has(fatSecs[k])) return null;
+                    long o = c.Off(fatSecs[k]);
+                    for (int i = 0; i < per; i++) c.fat[k * per + i] = I32(data, o + 4 * i);
+                }
+                // the directory: 128-byte entries; the root entry (0) holds the mini stream
+                var dir = c.Chain(firstDir, long.MaxValue); if (dir == null || dir.Length < 128) return null;
+                int rootStart = -1; long rootSize = 0;
+                for (int e = 0; e + 128 <= dir.Length && e / 128 < 100000; e += 128)
+                {
+                    int nameLen = dir[e + 64] | dir[e + 65] << 8; byte type = dir[e + 66];
+                    if (type == 0 || nameLen < 2 || nameLen > 64) continue;
+                    var name = Encoding.Unicode.GetString(dir, e, nameLen - 2);
+                    int start = I32(dir, e + 116); long size = (uint)I32(dir, e + 120);
+                    if (c.shift == 12) size |= (long)(uint)I32(dir, e + 124) << 32;
+                    if (type == 5) { rootStart = start; rootSize = size; continue; }
+                    if (type == 2 && !c.entries.ContainsKey(name)) c.entries[name] = new KeyValuePair<int, long>(start, size);
+                }
+                if (nMiniFat > 0 && firstMiniFat >= 0)
+                {
+                    var mf = c.Chain(firstMiniFat, (long)nMiniFat << c.shift); if (mf == null) return null;
+                    c.miniFat = new int[mf.Length / 4]; for (int i = 0; i < c.miniFat.Length; i++) c.miniFat[i] = I32(mf, 4 * i);
+                    if (rootStart >= 0 && rootSize > 0) { c.mini = c.Chain(rootStart, rootSize); if (c.mini == null) return null; }
+                }
+                return c;
+            }
+            catch { return null; }
+        }
+        bool Has(int sec) { return sec >= 0 && ((long)sec + 2 << shift) <= d.Length; }
+        long Off(int sec) { return (long)(sec + 1) << shift; }
+        // a chain of big sectors, cut at `size` bytes (null = broken: loops, sectors outside the file, too big)
+        byte[] Chain(int start, long size)
+        {
+            if (size > MaxStream && size != long.MaxValue) return null;
+            var ms = new MemoryStream(); var seen = new HashSet<int>(); int s = start, ss = 1 << shift;
+            while (s != EndOfChain)
+            {
+                if (s < 0 || s >= fat.Length || !Has(s) || !seen.Add(s)) return null;
+                ms.Write(d, (int)Off(s), ss);
+                if (ms.Length > MaxStream) return null;
+                if (size != long.MaxValue && ms.Length >= size) break;
+                s = fat[s];
+            }
+            var all = ms.ToArray();
+            if (size == long.MaxValue) return all;
+            if (all.Length < size) return null;
+            if (all.Length > size) Array.Resize(ref all, (int)size);
+            return all;
+        }
+        // a stream by name (null = not there, or broken)
+        public byte[] Stream(string name)
+        {
+            KeyValuePair<int, long> e; if (!entries.TryGetValue(name, out e)) return null;
+            if (e.Value > MaxStream) return null;
+            if (e.Value >= cutoff) return Chain(e.Key, e.Value);
+            if (e.Value == 0) return new byte[0];
+            if (mini == null || miniFat == null) return null;
+            var o = new byte[e.Value]; int s = e.Key, done = 0, ms = 1 << miniShift; var seen = new HashSet<int>();
+            while (done < o.Length)
+            {
+                if (s < 0 || s >= miniFat.Length || !seen.Add(s)) return null;
+                long at = (long)s << miniShift; int k = (int)Math.Min(ms, o.Length - done); if (at + k > mini.Length) return null;
+                Array.Copy(mini, at, o, done, k); done += k;
+                s = miniFat[s];
+            }
+            return o;
         }
     }
 

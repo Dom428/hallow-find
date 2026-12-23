@@ -32,7 +32,7 @@ namespace HallowFind
             void SetProgressMessage([MarshalAs(UnmanagedType.LPWStr)] string msg); void SetProgressDialog(IntPtr dlg);
             void SetProperties(IntPtr props); void SetOwnerWindow(IntPtr hwnd);
             void ApplyPropertiesToItem(IntPtr item); void ApplyPropertiesToItems(IntPtr items);
-            void RenameItem(IntPtr item, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink); void RenameItems(IntPtr items, [MarshalAs(UnmanagedType.LPWStr)] string name);
+            void RenameItem(IShellItemRef item, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink); void RenameItems(IntPtr items, [MarshalAs(UnmanagedType.LPWStr)] string name);
             void MoveItem(IntPtr item, IntPtr dest, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink); void MoveItems(IntPtr items, IntPtr dest);
             void CopyItem(IntPtr item, IntPtr dest, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink); void CopyItems(IntPtr items, IntPtr dest);
             void DeleteItem(IShellItemRef item, IntPtr sink); void DeleteItems(IntPtr items);
@@ -50,33 +50,92 @@ namespace HallowFind
         // recycle = true: to the Recycle Bin (what the search bar does). false = gone for good - only the tests use that, and only
         // on their own temp files. Test mode refuses anything outside the test folder either way. null = done, else why not.
         // Must run on an STA thread (the search bar starts one).
-        public static string Delete(string path, bool recycle)
+        public static string Delete(string path, bool recycle) { return Delete(new[] { path }, recycle); }
+        // 1.6: several at once - one operation, so it's one step in Explorer's undo
+        public static string Delete(IList<string> paths, bool recycle)
         {
-            if (string.IsNullOrEmpty(path)) return "Nothing to delete.";
-            if (Paths.TestMode && !Paths.UnderTestDir(path)) return "Test mode: only files inside the test folder.";
-            if (!File.Exists(path) && !Directory.Exists(path)) return "It isn't there any more.";
-            object item = null; IFileOperation op = null;
+            if (paths == null || paths.Count == 0 || paths.Any(string.IsNullOrEmpty)) return "Nothing to delete.";
+            if (Paths.TestMode && paths.Any(p => !Paths.UnderTestDir(p))) return "Test mode: only files inside the test folder.";
+            var there = paths.Where(p => File.Exists(p) || Directory.Exists(p)).ToList();
+            if (there.Count == 0) return paths.Count == 1 ? "It isn't there any more." : "They aren't there any more.";
+            var items = new List<object>(); IFileOperation op = null;
             try
             {
                 op = (IFileOperation)new FileOperationCo();
                 op.SetOperationFlags(FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | (recycle ? FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE : 0));
-                SHCreateItemFromParsingName(path, IntPtr.Zero, IID_IShellItem, out item);
-                op.DeleteItem((IShellItemRef)item, IntPtr.Zero);
+                foreach (var p in there) { object item; SHCreateItemFromParsingName(p, IntPtr.Zero, IID_IShellItem, out item); items.Add(item); op.DeleteItem((IShellItemRef)item, IntPtr.Zero); }
                 op.PerformOperations();
-                if (op.GetAnyOperationsAborted()) return "Windows didn't delete it (in use, or no permission).";
-                return File.Exists(path) || Directory.Exists(path) ? "Windows didn't delete it (in use, or no permission)." : null;
+                int left = there.Count(p => File.Exists(p) || Directory.Exists(p));
+                if (op.GetAnyOperationsAborted() || left > 0) return there.Count == 1 ? "Windows didn't delete it (in use, or no permission)." : "Windows didn't delete " + left + " of them (in use, or no permission).";
+                return null;
             }
             catch (Exception e) { return "Couldn't delete it: " + e.Message; }
-            finally { if (item != null) Marshal.ReleaseComObject(item); if (op != null) Marshal.ReleaseComObject(op); }
+            finally { foreach (var it in items) if (it != null) Marshal.ReleaseComObject(it); if (op != null) Marshal.ReleaseComObject(op); }
         }
         // runs Delete on a fresh STA thread and waits (the UI thread stays free to paint in between)
-        public static string DeleteOnSta(string path, bool recycle)
+        public static string DeleteOnSta(string path, bool recycle) { return DeleteOnSta(new[] { path }, recycle); }
+        public static string DeleteOnSta(IList<string> paths, bool recycle) { return OnSta(() => Delete(paths, recycle), "recycle"); }
+        static string OnSta(Func<string> f, string name)
         {
             string r = null;
-            var t = new Thread(() => r = Delete(path, recycle)) { IsBackground = true, Name = "recycle" };
+            var t = new Thread(() => r = f()) { IsBackground = true, Name = name };
             t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join(60000);
             return r;
         }
+
+        // ---- 1.6: rename (F2) through the same IFileOperation, with undo - so Ctrl+Z in Explorer puts the old name back
+        static readonly char[] BadNameChars = Path.GetInvalidFileNameChars();
+        static readonly HashSet<string> Reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
+        // null = a name Windows will take in that folder, else why not (in words)
+        public static string RenameProblem(string path, string newName, Func<string, bool> exists)
+        {
+            var n = newName ?? "";
+            if (n.Trim().Length == 0) return "Type a name.";
+            if (n != n.TrimEnd(' ', '.')) return "A name can't end with a space or a dot.";
+            if (n.StartsWith(" ")) return "A name can't start with a space.";
+            if (n.IndexOfAny(BadNameChars) >= 0) return "A name can't have any of these: \\ / : * ? \" < > |";
+            if (n == "." || n == "..") return "That name is taken by Windows.";
+            var stem = n.Split('.')[0];
+            if (Reserved.Contains(stem)) return "\"" + stem + "\" is a name Windows keeps for itself.";
+            if (n.Length > 255) return "That name is too long (255 characters at most).";
+            var old = Path.GetFileName((path ?? "").TrimEnd('\\'));
+            if (string.Equals(old, n, StringComparison.Ordinal)) return "That's its name already.";
+            var dir = Path.GetDirectoryName((path ?? "").TrimEnd('\\'));
+            if (string.IsNullOrEmpty(dir)) return "A drive can't be renamed here.";
+            // a new name that differs only in case is fine (same file); anything else that's there already isn't
+            if (!string.Equals(old, n, StringComparison.OrdinalIgnoreCase) && exists(Path.Combine(dir, n))) return "There's already something called \"" + n + "\" in that folder.";
+            return null;
+        }
+        public static string Rename(string path, string newName)
+        {
+            if (Paths.TestMode && !Paths.UnderTestDir(path)) return "Test mode: only files inside the test folder.";
+            if (!File.Exists(path) && !Directory.Exists(path)) return "It isn't there any more.";
+            var why = RenameProblem(path, newName, p => File.Exists(p) || Directory.Exists(p)); if (why != null) return why;
+            object item = null; IFileOperation op = null;
+            try
+            {
+                op = (IFileOperation)new FileOperationCo();
+                op.SetOperationFlags(FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_ALLOWUNDO);
+                SHCreateItemFromParsingName(path, IntPtr.Zero, IID_IShellItem, out item);
+                op.RenameItem((IShellItemRef)item, newName, IntPtr.Zero);
+                op.PerformOperations();
+                var to = Path.Combine(Path.GetDirectoryName(path.TrimEnd('\\')), newName);
+                if (op.GetAnyOperationsAborted() || !(File.Exists(to) || Directory.Exists(to))) return "Windows didn't rename it (in use, or no permission).";
+                return null;
+            }
+            catch (Exception e) { return "Couldn't rename it: " + e.Message; }
+            finally { if (item != null) Marshal.ReleaseComObject(item); if (op != null) Marshal.ReleaseComObject(op); }
+        }
+        public static string RenameOnSta(string path, string newName) { return OnSta(() => Rename(path, newName), "rename"); }
+
+        // ---- 1.6: open a terminal in a folder: Windows Terminal when it's there, else PowerShell. (exe, arguments, working folder)
+        public static string[] TerminalCommand(string folder, bool hasWt, string wtPath)
+        {
+            var dir = (folder ?? "").Length == 2 && folder[1] == ':' ? folder + "\\" : folder;
+            if (hasWt) return new[] { wtPath, "-d \"" + (dir.EndsWith("\\") ? dir + "." : dir) + "\"", dir };   // (a quoted "C:\" would swallow its quote)
+            return new[] { "powershell.exe", "-NoExit", dir };
+        }
+        public static string WtPath() { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe"); }
 
         // ---- copy the file itself: what Explorer puts on the clipboard for Ctrl+C (a file drop list + "copy", not "move")
         public static DataObject FileDropData(IEnumerable<string> paths)
@@ -90,6 +149,14 @@ namespace HallowFind
         {
             if (!File.Exists(path) && !Directory.Exists(path)) return "It isn't there any more.";
             for (int i = 0; i < 5; i++) { try { Clipboard.SetDataObject(FileDropData(new[] { path }), true); return null; } catch { Thread.Sleep(40); } }
+            return "The clipboard is busy - try again.";
+        }
+        // 1.6: several files at once (one drop list, as Explorer copies a selection)
+        public static string CopyFiles(IList<string> paths)
+        {
+            var there = (paths ?? new string[0]).Where(p => File.Exists(p) || Directory.Exists(p)).ToList();
+            if (there.Count == 0) return "They aren't there any more.";
+            for (int i = 0; i < 5; i++) { try { Clipboard.SetDataObject(FileDropData(there), true); return null; } catch { Thread.Sleep(40); } }
             return "The clipboard is busy - try again.";
         }
 

@@ -78,7 +78,7 @@ namespace HallowFind
         public int Threads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
         public long Scanned, Folders, Denied;
 
-        struct Kid { public string Name; public uint Attr; public long Size; public int Min; }
+        public struct Kid { public string Name; public uint Attr; public long Size; public int Min; }
         struct Item { public int Id; public string Path; }
 
         // lists everything under the folder entry `id` (which must have no children yet) into the index
@@ -143,23 +143,26 @@ namespace HallowFind
             foreach (var th in threads) th.Join();
         }
 
-        void List(string dir, List<Kid> into)
+        void List(string dir, List<Kid> into) { if (!ListDir(dir, SkipHidden, into)) Interlocked.Increment(ref Denied); }
+        // one folder's entries (false = it couldn't be read). 1.6: also how the catch-up at start lists a folder that changed.
+        public static bool ListDir(string dir, bool skipHidden, List<Kid> into)
         {
             Native.WIN32_FIND_DATA d;
             var h = Native.FindFirstFileEx(Native.Long(dir) + "\\*", Native.FindExInfoBasic, out d, Native.FindExSearchNameMatch, IntPtr.Zero, Native.FIND_FIRST_EX_LARGE_FETCH);
-            if (h == IntPtr.Zero || h == new IntPtr(-1)) { Interlocked.Increment(ref Denied); return; }
+            if (h == IntPtr.Zero || h == new IntPtr(-1)) return false;
             try
             {
                 do
                 {
                     var n = d.cFileName;
                     if (n == null || n.Length == 0 || n == "." || n == "..") continue;
-                    if (SkipHidden && (d.dwFileAttributes & (Native.AttrHidden | Native.AttrSystem)) != 0) continue;
+                    if (skipHidden && (d.dwFileAttributes & (Native.AttrHidden | Native.AttrSystem)) != 0) continue;
                     bool isDir = (d.dwFileAttributes & Native.AttrDirectory) != 0;
                     into.Add(new Kid { Name = n, Attr = d.dwFileAttributes, Size = isDir ? 0 : ((long)d.nFileSizeHigh << 32) | d.nFileSizeLow, Min = Native.Minutes(d.ftLastWriteLow, d.ftLastWriteHigh) });
                 } while (Native.FindNextFile(h, out d));
             }
             finally { Native.FindClose(h); }
+            return true;
         }
     }
 }

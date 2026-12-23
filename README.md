@@ -5,6 +5,39 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.6
+
+- **Catching up at start without a full walk**: NTFS updates a folder's last-write time whenever something in it is added,
+  removed or renamed, so after loading `index.bin` the next start reads **each folder's time once** (up to 4 threads in
+  background mode, paused while you play) and lists again **only the folders whose time changed** - new folders are walked,
+  gone ones dropped. On a made-up tree of 200,000 files in 10,521 folders: **0.12 s** with nothing changed and **0.16 s** with
+  50 changed folders, against **0.39-0.45 s** for a full walk of the same (warm) tree; on a real drive, where a full walk takes
+  tens of seconds, the gap is far bigger. A **full walk still runs** every 7 days (Settings > Index; 1-90), when the index doesn't
+  hang together (a quick check of parents, flags and counts), when more than 30% of the folders (and over 5,000) changed, for
+  drives that don't keep folder times reliably (FAT / exFAT USB sticks and network shares are walked on the side as before), and
+  always with the new switch **"Quick catch-up"** off. Settings > Index says how the last start caught up ("37 folders had
+  changed (of 18,422)") or why it walked everything.
+- **Faster `regex:`**: the plain text every match must contain (`report_` and `.pdf` in `report_\d+\.pdf`) is pulled out of the
+  pattern and checked on the folded name bytes first; only names that have it get a string built and the regex run. On 1.5
+  million names: **~95-200 ms -> ~2-5 ms** for patterns with plain text in them (28x over 13 patterns); patterns without any
+  (`\.(mp3|flac)$`, `^x`, anything with a top-level `|`) are as before. Same matches, same order (checked against the old path).
+- **Inside files reads more kinds**: OpenDocument **.odt / .ods / .odp** (content.xml, no DTDs; tracked-changes deletions left
+  out) and old binary **Word .doc** (Word 97-2003: the piece table, 8-bit and UTF-16 text, the shown text of fields) and **Excel
+  .xls** (Excel 97-2003: sheet names, shared strings - also split over CONTINUE records - and labels), through a small compound
+  file reader with every offset, chain and size checked. Not read, and said so: encrypted or password-protected files, Word 6/95
+  and Excel 5/95 files, numbers in .xls cells, PowerPoint .ppt.
+- **More result actions**: **Open in Terminal** (Ctrl+T or right-click: Windows Terminal in the file's folder, PowerShell
+  where it isn't installed), **Rename (F2)**: a strip under the box with the name selected (without its extension), checked as
+  you type (no `\ / : * ? " < > |`, no CON / NUL ..., no name that's there already) and done through `IFileOperation`, so File
+  Explorer's **Undo (Ctrl+Z)** puts the old name back. **Several results at once**: Ctrl+click picks rows, Shift+click a run,
+  Shift+Up / Down extends; then Enter opens them all (asks above 12), Ctrl+Enter opens the folders they're in (each once),
+  Ctrl+C copies them as files, Ctrl+Shift+C copies their paths (one per line), Delete moves them to the Recycle Bin in one
+  operation (asks first, undoable), and the right-click menu works on all of them. Esc or a plain click lets them go.
+  (Ctrl+click on a file row used to open its folder - Ctrl+Enter and the folder button under the mouse still do.)
+- **Saved searches show their match count** ("5 matches · ext:pdf invoice dm:month") on the empty bar and the Saved searches
+  page - counted with one quick search each, kept 30 s. `content:` ones count files with those words; `regex:`, sums and web
+  searches show no count.
+
 ## What's new in 1.5
 
 - **Folder sizes**, Everything-style: every file's size is added to each folder above it as the index is built (and summed
@@ -116,9 +149,12 @@ no service, and the index never leaves this PC. Part of the Hallow family (tray 
 | Ctrl+Shift+C | copy the path |
 | Alt+Enter | Properties (Windows' own window) |
 | Delete | move it to the Recycle Bin - asks first (only with the caret at the end of the box, so Delete still edits text) |
-| right-click / menu key / Shift+F10 | Open, Open the folder it's in, Open with..., Open in Hallow Files, Copy, Copy path, Recycle Bin, Properties |
+| right-click / menu key / Shift+F10 | Open, Open the folder it's in, Open with..., Open in Hallow Files, Open in Terminal, Rename..., Copy, Copy path, Recycle Bin, Properties |
 | Ctrl+P | show / hide the preview pane |
 | Ctrl+Shift+P | pin the result to the top / unpin it (1.2) |
+| F2 | rename the file or folder (1.6) - a strip under the box; Enter renames through `IFileOperation` (File Explorer's Ctrl+Z undoes it), Esc cancels |
+| Ctrl+T | open a terminal in its folder (1.6): Windows Terminal, else PowerShell |
+| Ctrl+click / Shift+click, Shift+Up / Down | pick several files and folders (1.6); Enter, Ctrl+Enter, Ctrl+C, Ctrl+Shift+C, Delete and the right-click menu then work on all of them |
 | Ctrl+S | save the search under a name (1.4) - Enter on a saved or recent search runs it again; Delete on a saved one deletes it (asks first) |
 | Backspace on an empty box | leave the folder scope (`--in`) |
 | Esc / clicking elsewhere | close |
@@ -151,8 +187,9 @@ Everything is fast because it reads the NTFS master file table and the USN chang
    names, about **80 MB for 1.6 million** (1.0 kept a UTF-16 copy of every name as well: ~80-85 bytes per entry).
 3. **Save** it to `%LOCALAPPDATA%\HallowFind\index.bin` (local, never roams) after each walk, every 10 minutes when it changed,
    and on quit - **0.1 s** to save or load 1.6 million entries. The next start answers searches at once from the saved
-   index; then (unless switched off) one background walk catches what changed while Hallow Find was closed - the old index
-   keeps answering until the new one replaces it.
+   index; then (unless switched off) it **catches up** with what changed while Hallow Find was closed - 1.6: by reading each
+   folder's last-write time and listing again only the folders that changed (a full background walk every 7 days, or when the
+   index looks wrong, most folders changed or a drive doesn't keep folder times; the old index keeps answering meanwhile).
 4. **Keep it current** with `FileSystemWatcher`: per drive, one watcher for the drive's own files plus one per top-level
    folder, so when Windows' change buffer overflows (a huge copy or unzip) only **that top-level folder is listed again**.
    Every event is handled by looking at the path again (there? folder? size? time?), so events can be merged, repeated or
@@ -180,7 +217,8 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   just the previous query's matches. `path:` / `in:` run a KMP matcher down the folder tree once (each folder carries its
   parent's match state, so a match can span folder names) - no folder-path strings are built; the last few results are kept
   until folders change.
-- `regex:` builds the name string for each candidate, so it's the slow filter (tens of ms on 300,000 names); each name gets 250 ms
+- `regex:` builds the name string for each candidate, so it's the slow filter (tens of ms on 300,000 names) - 1.6: unless the
+  pattern has plain text in it, which is checked on the folded bytes first (~2-5 ms on 1.5 M names); each name gets 250 ms
   and the whole search 2 s before it stops and says the results are partial.
 - **Ranking**: exact name, then exact name without the extension, then names starting with the first word, words at word
   starts; folders slightly up; **recently modified** up (a day, a week, a month, a year); **deep paths** and noisy places
@@ -195,6 +233,11 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 - **Synthetic 1.5 million entries** (`tests\FindTests.exe`): fresh queries median **~2-5 ms**, p95 **~4-8 ms**; typing
   keystroke by keystroke median **~1-4 ms**, p95 **~4-8 ms** (12-core Ryzen desktop, depending on what else runs; search is split
   across cores, so a 4-core laptop is roughly 2-3x slower - still well inside 30 ms). index.bin 72 MB, save / load 0.07-0.1 s.
+- **1.6 catch-up at start** (`tests\FindTests.exe --bench-catchup`, a made-up tree of 200,000 files in 10,521 folders in the
+  temp folder, deleted after): full walk 0.45 s (warm cache: 0.39 s); catch-up with nothing changed **0.12 s**, with 50 folders
+  changed **0.16 s** (49 listed again), index = disk afterwards. **1.6 `regex:`** on the 1.5 M synthetic index, best of 3:
+  `report_\w+\.pdf` 94 -> 3 ms, `^img_2019\d{4}_\d+\.jpg$` 109 -> 3 ms, `(?:alpha|beta)-gamma` 197 -> 3 ms, `^[a-z]+_[a-z]+\.cs$`
+  173 -> 16 ms; `\.(mp3|flac)$` (no plain text) 256 -> 228 ms.
 - **1.0 -> 1.1 on the same synthetic index**: memory **79.8 -> 49.9 bytes per entry** (114 -> 71 MB on the heap, 15.9-character
   names); the first `path:` query **~92-104 ms -> ~14-26 ms**, the first `in:` query after a folder change **~92-114 ms -> ~7-16 ms**
   (same match counts). Ordinary searches didn't get slower: they scan the same folded bytes as before.
@@ -300,15 +343,18 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   SSD here, longer on hard disks and at background priority while you're busy) where Everything takes seconds.
 - **Changes are caught a little later**: `FileSystemWatcher` events are batched (~150-550 ms), and when Windows' buffer
   overflows the affected top-level folder is listed again, which can take seconds for a big one. Changes made **while Hallow
-  Find isn't running** are caught by the background walk after the next start (Everything reads them from the journal).
+  Find isn't running** are caught at the next start from folder times (1.6): a file whose contents changed without anything in
+  its folder being added, removed or renamed keeps its old size and date until the weekly full walk (Everything reads it all from
+  the journal).
 - **Inside files (1.2)** is a word index, not Everything's content search: only the folders you pick, plain-text / code files
-  under the cap (no PDF / Word / zip contents), words of 2-48 letters / digits / _ (no phrases, no punctuation; `camelCase` and
+  under the cap and documents (.docx / .xlsx / .pptx / .pdf since 1.4, .odt / .ods / .odp / .doc / .xls since 1.6; no zip contents), words of 2-48 letters / digits / _ (no phrases, no punctuation; `camelCase` and
   `snake_case` stay one word - type their start), up to 100,000 files. It's refreshed every 30 minutes, not watched, so a file
   you just saved may need "Update now". The first build of a big folder takes a while at background priority.
 - Folder sizes (1.5) add up what is indexed: excluded folders, unreadable folders and hard links counted twice are not the
   disk usage Explorer or Everything may show. Network shares are walked, not journaled: without change
   notifications from the server they're up to 30 minutes behind; a removable drive is walked again each time it's plugged in.
-- `regex:` is much slower than words (it builds each name as a string) and stops after 2 s on a huge index.
+- `regex:` without plain text in the pattern (`\.(mp3|flac)$`, `^x`, a top-level `|`) is much slower than words (it builds each
+  name as a string) and stops after 2 s on a huge index.
 - Memory: ~50 bytes per entry (about 80 MB for 1.6 million) - closer to Everything, which is still leaner.
 - One-letter queries match most of the index: they're still fast, but the "N of M" count is mostly noise.
 - The search bar is WPF at the system DPI (sharp, positioned per monitor, but not re-scaled when monitors have different scales).
@@ -319,8 +365,9 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 ```powershell
 .\build.ps1          # HallowFind.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\FindTests.exe
-tests\FindTests.exe  # 453 checks, ~20 s (includes the 1.5 M entry timings - plain and 1.5 wildcard words - and the 1.0 -> 1.1 memory / path: measurements)
-HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (36 per look)
+tests\FindTests.exe  # 533 checks, ~40 s (includes the 1.5 M entry timings - plain, 1.5 wildcard words and 1.6 regex - and the 1.0 -> 1.1 memory / path: measurements)
+tests\FindTests.exe --bench-catchup [files]  # 1.6: times a catch-up on a made-up 200,000 file tree in the temp folder (deleted after)
+HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (39 per look)
 HallowFind.exe --in "<folder>" [text]          # the search bar scoped to one folder
 HallowFind.exe --time-walk C: <temp folder>    # developer timing: walks one drive read-only, writes numbers only, deletes its index copy
 ```

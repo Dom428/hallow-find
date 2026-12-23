@@ -9,6 +9,8 @@
 // per-name timeout and a time budget for the whole search, so a runaway pattern can't freeze the search bar.
 // 1.5: ? / * inside a word (rep*rt, img_20??) are matched piece by piece on the same folded bytes - no name strings are built;
 // size: on folders uses their summed size; files you opened recently get a few extra points.
+// 1.6: regex: first checks the plain text every match must contain (RegexLiterals) on the folded bytes; only names that have it
+// get a string built and the regex run.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -233,6 +235,103 @@ namespace HallowFind
             return s;
         }
 
+        // ---------------------------------------------------------------- 1.6: regex: pre-filter
+        // The plain-text runs every match of the pattern must contain ("report_\d+\.pdf" -> "report_", ".pdf"), lower case, ASCII only.
+        // A name without all of them can't match, so it's dropped on the folded pool before a name string is built and the regex runs.
+        // Careful on purpose: a top-level | (or an x option, which changes what spaces mean) gives none, groups and classes are
+        // skipped, and a letter with ? * or {0,..} after it is left out. Empty = no pre-filter (the regex still decides every name).
+        public static bool RegexPrefilter = true;   // tests: off to compare
+        public static List<string> RegexLiterals(string p)
+        {
+            var res = new List<string>();
+            if (string.IsNullOrEmpty(p) || Regex.IsMatch(p, @"\(\?[imnsx-]*x")) return res;
+            // a | outside any group or class: either side may match alone
+            for (int i = 0; i < p.Length; i++)
+            {
+                char c = p[i];
+                if (c == '\\') { i++; continue; }
+                if (c == '[') { i = SkipClass(p, i); if (i < 0) return res; continue; }
+                if (c == '(') { i = SkipGroup(p, i); if (i < 0) return res; continue; }
+                if (c == '|' || c == ')') return res;
+            }
+            var cur = new System.Text.StringBuilder();
+            Action flush = () => { if (cur.Length >= 2) res.Add(cur.ToString()); cur.Clear(); };
+            for (int i = 0; i < p.Length; i++)
+            {
+                char c = p[i]; char lit = '\0';
+                if (c == '\\')
+                {
+                    if (i + 1 >= p.Length) return new List<string>();
+                    char n = p[++i];
+                    if (char.IsLetterOrDigit(n) || n >= 128)
+                    {
+                        // \d \w \b \1 \x41 \u0041 \p{L} \k<name> ... : not plain text
+                        flush();
+                        if ((n == 'p' || n == 'P') && i + 1 < p.Length && p[i + 1] == '{') { int e = p.IndexOf('}', i); if (e < 0) return new List<string>(); i = e; }
+                        else if (n == 'k' && i + 1 < p.Length && (p[i + 1] == '<' || p[i + 1] == '\'')) { int e = p.IndexOf(p[i + 1] == '<' ? '>' : '\'', i + 2); if (e < 0) return new List<string>(); i = e; }
+                        else if (n == 'x') i += 2; else if (n == 'u') i += 4; else if (n == 'c') i += 1;
+                        i = SkipQuantifier(p, i + 1) - 1;
+                        continue;
+                    }
+                    lit = n;
+                }
+                else if (c == '[') { flush(); i = SkipClass(p, i); if (i < 0) return new List<string>(); i = SkipQuantifier(p, i + 1) - 1; continue; }
+                else if (c == '(') { flush(); i = SkipGroup(p, i); if (i < 0) return new List<string>(); i = SkipQuantifier(p, i + 1) - 1; continue; }
+                else if (c == '.' || c == '^' || c == '$' || c == '*' || c == '+' || c == '?' || c == '{' || c >= 128) { flush(); continue; }
+                else lit = c;
+                if (lit >= 128) { flush(); continue; }
+                lit = char.ToLowerInvariant(lit);
+                // what follows the letter: may it be missing, or repeat?
+                int min, after = Quantifier(p, i + 1, out min);
+                if (after == i + 1) { cur.Append(lit); continue; }
+                if (min == 0) { flush(); i = after - 1; continue; }
+                cur.Append(lit); flush(); cur.Append(lit);   // "ab+c": "ab" and then "bc"
+                i = after - 1;
+            }
+            flush();
+            return res.Distinct().ToList();
+        }
+        // the quantifier at i (? * + {n} {n,} {n,m}, and a lazy ? after it): where it ends (i = none) and its smallest count
+        static int Quantifier(string p, int i, out int min)
+        {
+            min = 1; if (i >= p.Length) return i;
+            char c = p[i]; int end;
+            if (c == '?' || c == '*') { min = 0; end = i + 1; }
+            else if (c == '+') { min = 1; end = i + 1; }
+            else if (c == '{')
+            {
+                var m = Regex.Match(p.Substring(i), @"^\{(\d+)(,\d*)?\}");
+                if (!m.Success) return i;   // a { that isn't a count is a plain {: the letter before it stays
+                int n; if (!int.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n)) n = 0;
+                min = n; end = i + m.Length;
+            }
+            else return i;
+            if (end < p.Length && p[end] == '?') end++;
+            return end;
+        }
+        static int SkipQuantifier(string p, int i) { int min; return Quantifier(p, i, out min); }
+        // index of the ] that closes the class opened at i (-1 = none); "[]a]" and "[^]a]" start with a plain ]
+        static int SkipClass(string p, int i)
+        {
+            int k = i + 1; if (k < p.Length && p[k] == '^') k++; if (k < p.Length && p[k] == ']') k++;
+            for (; k < p.Length; k++) { if (p[k] == '\\') { k++; continue; } if (p[k] == ']') return k; }
+            return -1;
+        }
+        // index of the ) that closes the group opened at i (-1 = none)
+        static int SkipGroup(string p, int i)
+        {
+            int depth = 0;
+            for (int k = i; k < p.Length; k++)
+            {
+                char c = p[k];
+                if (c == '\\') { k++; continue; }
+                if (c == '[') { k = SkipClass(p, k); if (k < 0) return -1; continue; }
+                if (c == '(') depth++;
+                else if (c == ')') { depth--; if (depth == 0) return k; }
+            }
+            return -1;
+        }
+
         struct Cand { public int Id, Score, Len; }
 
         public static FileHits Run(FileIndex ix, FileQuery q, int max, int nowMinutes, SearchCache cache)
@@ -247,6 +346,7 @@ namespace HallowFind
                 var terms = q.Terms.Select(MakeTerm).ToArray();
                 var nots = q.NotTerms.Select(MakeTerm).ToArray();
                 var pathTerms = q.PathTerms.Select(Literal).ToArray();
+                var rxLits = rx != null && RegexPrefilter ? RegexLiterals(q.Regex).Select(Literal).ToArray() : new Term[0];   // 1.6
                 byte[][] exts = q.Exts == null ? null : q.Exts.Select(e => { bool a; return FileIndex.FoldText(e, out a); }).ToArray();
                 // per folder: does its path contain each path / in term
                 var allTerms = q.PathTerms.Concat(q.InTerms).ToList();
@@ -329,6 +429,8 @@ namespace HallowFind
                         if (rx != null)
                         {
                             if (stop != 0) break;
+                            bool lits = true; for (int t = 0; t < rxLits.Length && lits; t++) if (Pos(ix, i, rxLits[t]) < 0) lits = false;   // 1.6: no name string for a name that can't match
+                            if (!lits) continue;
                             if ((++rxCount & 63) == 0 && regexClock.ElapsedMilliseconds > RegexBudgetMs) { stop = 1; break; }
                             bool m;
                             try { m = rx.IsMatch(ix.Name(i)); }

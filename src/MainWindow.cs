@@ -213,7 +213,8 @@ namespace HallowFind
 
             var op = new StackPanel(); op.Children.Add(Ui.Label("OPTIONS"));
             op.Children.Add(Ui.Switch("Pause indexing while a game or full-screen app runs", c.S.PauseForGames, v => { c.S.PauseForGames = v; c.S.Save(); }));
-            op.Children.Add(Ui.Switch("Walk the drives again after each start (catches changes made while Hallow Find was closed)", c.S.RefreshAtStart, v => { c.S.RefreshAtStart = v; c.S.Save(); }));
+            op.Children.Add(Ui.Switch("Catch up after each start (finds changes made while Hallow Find was closed)", c.S.RefreshAtStart, v => { c.S.RefreshAtStart = v; c.S.Save(); }));
+            op.Children.Add(Ui.Switch("Quick catch-up: list only the folders that changed (a full walk still runs every " + c.S.FullWalkDays + " days)", c.S.QuickCatchUp, v => { c.S.QuickCatchUp = v; c.S.Save(); }));
             op.Children.Add(Ui.Switch("Leave hidden and system files out (applies at the next rebuild)", c.S.SkipHidden, v => { c.S.SkipHidden = v; c.S.Save(); }));
             op.Children.Add(Ui.Small("The walk runs in Windows' background mode (lowest CPU and disk priority), so games, copies and downloads go first."));
             sp.Children.Add(Ui.Card(op));
@@ -371,7 +372,11 @@ namespace HallowFind
             var ic = Icons.Make(s.Pinned ? "thumbtack" : "bookmark", 13, s.Pinned ? Accent.Brush : Ui.Res("Muted")); ic.Margin = new Thickness(0, 0, 12, 0); ic.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(ic, Dock.Left); line.Children.Add(ic);
             var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             texts.Children.Add(new TextBlock { Text = s.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            texts.Children.Add(new TextBlock { Text = s.Query + (s.Scope == null ? "" : "   ·   in " + s.Scope), FontSize = 11.5, Foreground = Ui.Res("Muted"), FontFamily = new FontFamily("Cascadia Mono, Consolas"), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = s.Query });
+            int cnt = c.Searcher.SavedCount(s);   // 1.6
+            var sub = new TextBlock { FontSize = 11.5, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = s.Query };
+            if (cnt >= 0) sub.Inlines.Add(new System.Windows.Documents.Run(Searcher.CountText(cnt) + "  ·  "));   // in the normal font; the search itself in the code font
+            sub.Inlines.Add(new System.Windows.Documents.Run(s.Query + (s.Scope == null ? "" : "   ·   in " + s.Scope)) { FontFamily = new FontFamily("Cascadia Mono, Consolas") });
+            texts.Children.Add(sub);
             line.Children.Add(texts);
             row.Child = line;
             Action show = () => { bool on = row.IsMouseOver || row.IsKeyboardFocusWithin; row.Background = on ? Ui.Res("PanelHi") : Brushes.Transparent; acts.Opacity = on ? 1 : 0; };

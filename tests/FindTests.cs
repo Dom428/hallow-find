@@ -40,6 +40,11 @@ namespace HallowFind.Tests
             Environment.SetEnvironmentVariable("HALLOW_SYSTEM_LIGHT", "0");
             Directory.CreateDirectory(Dir); madeDirs.Add(Dir);
             Root = Paths.TestRoot;
+            if (args.Length > 0 && args[0] == "--bench-catchup")   // 1.6: only the catch-up timing on a big made-up tree
+            {
+                int nb; try { Tests16.Bench(Ok, args.Length > 1 && int.TryParse(args[1], out nb) ? nb : 200000); } catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
+                Cleanup(); Console.WriteLine(pass + " passed, " + fail + " failed"); return fail == 0 ? 0 : 1;
+            }
             try
             {
                 Ok(Paths.TestMode && Paths.Dir == Dir && Paths.IndexDir == Dir && Paths.IndexFile.StartsWith(Dir), "test mode is on (data and index in the temp folder)");
@@ -73,6 +78,7 @@ namespace HallowFind.Tests
                 LongPathEvents();  // 1.3: renames with paths over 260 characters no longer close the app
                 Tests14.All(Ok);   // tests\FindTests14.cs (1.4: documents inside files, saved and recent searches)
                 Tests15.All(Ok);   // tests\FindTests15.cs (1.5: folder sizes, wildcards inside words, recently opened files in ranking)
+                Tests16.All(Ok);   // tests\FindTests16.cs (1.6: catch-up at start, regex pre-filter, OpenDocument / old .doc / .xls, rename / terminal / several results, saved search counts)
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();

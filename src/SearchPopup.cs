@@ -4,6 +4,8 @@
 // of the box) moves it to the Recycle Bin after asking, right-click / the menu key opens the rest (Open with..., Open in Hallow Files).
 // Ctrl+P shows / hides the preview pane. "--in <folder>" opens it scoped to one folder (a chip in the box; Backspace on an empty box
 // or the chip's x removes it). Searching runs off the UI thread, newest text wins.
+// 1.6: F2 renames (a strip under the box, IFileOperation, undoable), Ctrl+T opens a terminal there; Ctrl+click / Shift+click /
+// Shift+Up / Down pick several file rows, and Enter, Ctrl+Enter, Ctrl+C, Ctrl+Shift+C, Delete and the menu then work on all of them.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -46,6 +48,10 @@ namespace HallowFind
         public bool Sync;                                    // --snap / tests: search (and preview) on the UI thread
         public Action Opened;
         public Action<string> Failed, Done;                  // an action went wrong / worked (a short notice)
+        // 1.6: rename (F2), a terminal in the folder, several results at once
+        public Func<Result, string, string> RenameTo;        // (result, new name) -> error or null
+        public Func<Result, string, string> RenameCheck;     // (result, new name) -> why not, or null (checked while you type)
+        public Func<List<Result>, string, string> ActMany;   // (results, open | folders | copyfiles | copypaths | recycle) -> error or null
 
         readonly TextBox box = new TextBox();
         readonly TextBlock placeholder = new TextBlock(), status = new TextBlock(), problems = new TextBlock();
@@ -56,6 +62,14 @@ namespace HallowFind
         readonly Border saveBar = new Border { Visibility = Visibility.Collapsed };   // 1.4: "Save this search as [name]"
         readonly TextBox saveName = new TextBox();
         readonly TextBlock saveError = new TextBlock();
+        readonly Border renameBar = new Border { Visibility = Visibility.Collapsed };   // 1.6: "Rename to [name]"
+        readonly TextBox renameName = new TextBox();
+        readonly TextBlock renameMsg = new TextBlock();
+        Result renaming;
+        TextBlock footKeys;
+        const string FootKeys = "↑↓ move  ·  Tab group  ·  Ctrl+Enter folder  ·  Ctrl+P preview  ·  Ctrl+S save";
+        const string FootKeysMany = "Enter open all  ·  Ctrl+Enter folders  ·  Ctrl+C copy  ·  Ctrl+Shift+C paths  ·  Del Recycle Bin  ·  Esc";
+        readonly SortedSet<int> marked = new SortedSet<int>(); int anchor = -1;   // 1.6: rows picked with Ctrl / Shift
         Button saveButton; string saveQuery, saveScope;
         readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         List<Result> items = new List<Result>();
@@ -125,7 +139,7 @@ namespace HallowFind
             saveButton = Ui.GhostIcon("bookmark", "Save this search (Ctrl+S)", () => ShowSaveBar(box.Text, scope));
             saveButton.VerticalAlignment = VerticalAlignment.Center; saveButton.Visibility = box.Text.Trim().Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             Grid.SetColumn(saveButton, 3); top.Children.Add(saveButton);
-            var head = new StackPanel(); head.Children.Add(top); head.Children.Add(BuildSaveBar());
+            var head = new StackPanel(); head.Children.Add(top); head.Children.Add(BuildSaveBar()); head.Children.Add(BuildRenameBar());
             g.Children.Add(head);
             // the filters, as quiet pills (they add or remove the same filter words you can type)
             var pp2 = pills.Parent as Panel; if (pp2 != null) pp2.Children.Remove(pills);
@@ -155,7 +169,7 @@ namespace HallowFind
             // footer
             var foot = new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(0, 0, 9, 9), Padding = new Thickness(18, 7, 18, 8) };
             var fd = new DockPanel { LastChildFill = true };
-            var keys = new TextBlock { Text = "↑↓ move  ·  Tab group  ·  Ctrl+Enter folder  ·  Ctrl+P preview  ·  Ctrl+S save", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            var keys = footKeys = new TextBlock { Text = FootKeys, FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
             DockPanel.SetDock(keys, Dock.Right); fd.Children.Add(keys);
             var stp = status.Parent as Panel; if (stp != null) stp.Children.Remove(status);
             var sip = statusIconHost.Parent as Panel; if (sip != null) sip.Children.Remove(statusIconHost);
@@ -224,6 +238,136 @@ namespace HallowFind
             Run(); return null;
         }
         public void CancelSave() { saveBar.Visibility = Visibility.Collapsed; saveQuery = null; box.Focus(); Keyboard.Focus(box); }
+
+        // ---- 1.6: the rename strip (F2) - "Rename to [name]  Cancel  Rename"; the name is checked as you type, Enter renames, Esc doesn't
+        FrameworkElement BuildRenameBar()
+        {
+            var rbp = renameBar.Parent as Panel; if (rbp != null) rbp.Children.Remove(renameBar);
+            renameBar.Background = Ui.Res("Panel"); renameBar.CornerRadius = new CornerRadius(8); renameBar.Margin = new Thickness(14, 2, 14, 8); renameBar.Padding = new Thickness(12, 8, 8, 8);
+            var sp = new StackPanel();
+            var d = new DockPanel();
+            var lbl = new TextBlock { Text = "Rename to", VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Res("Muted"), Margin = new Thickness(0, 0, 10, 0) };
+            DockPanel.SetDock(lbl, Dock.Left); d.Children.Add(lbl);
+            var ok = new Button { Content = "Rename", Style = Ui.St("Accent"), Padding = new Thickness(14, 5, 14, 5), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Rename it (Enter)" };
+            ok.Click += (s, e) => CommitRename();
+            DockPanel.SetDock(ok, Dock.Right); d.Children.Add(ok);
+            var no = Ui.Ghost("Cancel", "Keep the name (Esc)", () => CancelRename()); no.Margin = new Thickness(6, 0, 0, 0);
+            DockPanel.SetDock(no, Dock.Right); d.Children.Add(no);
+            var np = renameName.Parent as Panel; if (np != null) np.Children.Remove(renameName);
+            renameName.Style = Ui.St("Field"); renameName.MaxLength = 255; renameName.ToolTip = "The new name";
+            renameName.TextChanged -= RenameTyped; renameName.TextChanged += RenameTyped;
+            d.Children.Add(renameName);
+            sp.Children.Add(d);
+            var mp = renameMsg.Parent as Panel; if (mp != null) mp.Children.Remove(renameMsg);
+            renameMsg.FontSize = 11.5; renameMsg.TextWrapping = TextWrapping.Wrap; renameMsg.Margin = new Thickness(0, 6, 0, 0);
+            sp.Children.Add(renameMsg);
+            renameBar.Child = sp;
+            return renameBar;
+        }
+        public bool RenameBarOpen { get { return renameBar.Visibility == Visibility.Visible; } }
+        public string RenameName { get { return renameName.Text; } set { renameName.Text = value ?? ""; } }
+        public string RenameMessage { get { return renameMsg.Text; } }
+        string RenameHelp() { var folder = renaming == null ? null : System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(renaming.Path.TrimEnd('\\')) ?? ""); return (string.IsNullOrEmpty(folder) ? "" : "In " + folder + "  ·  ") + "File Explorer's Undo (Ctrl+Z) puts the old name back."; }
+        void RenameTyped(object s, TextChangedEventArgs e)
+        {
+            if (renaming == null) return;
+            var why = RenameCheck == null || renameName.Text == renaming.Title ? null : RenameCheck(renaming, renameName.Text);
+            renameMsg.Text = why ?? RenameHelp(); renameMsg.Foreground = why == null ? Ui.Res("Muted") : Pal.B("#FFB060");
+        }
+        // opens the strip for the selected file or folder; the name is selected without its extension, so typing keeps ".pdf"
+        public void ShowRenameBar()
+        {
+            var r = Selected; if (!IsFile(r) || RenameTo == null) return;
+            if (marked.Count > 1) { if (Failed != null) Failed("Rename works on one file or folder at a time."); return; }
+            if (SaveBarOpen) CancelSave();
+            renaming = r; renameName.Text = r.Title;
+            renameMsg.Text = RenameHelp(); renameMsg.Foreground = Ui.Res("Muted");
+            renameBar.Visibility = Visibility.Visible;
+            renameName.Focus(); Keyboard.Focus(renameName);
+            int dot = r.IsDir ? -1 : r.Title.LastIndexOf('.');
+            if (dot > 0) renameName.Select(0, dot); else renameName.SelectAll();
+        }
+        public string CommitRename()
+        {
+            if (RenameTo == null || renaming == null) return "Nothing to rename.";
+            var name = renameName.Text;
+            var err = RenameTo(renaming, name);
+            if (err != null) { renameMsg.Text = err; renameMsg.Foreground = Pal.B("#FFB060"); return err; }
+            CancelRename();
+            if (Done != null) Done("Renamed to \"" + name + "\"");
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Sync ? 1 : 700) }; t.Tick += (s, e) => { t.Stop(); Run(); }; t.Start();
+            return null;
+        }
+        public void CancelRename() { renameBar.Visibility = Visibility.Collapsed; renaming = null; box.Focus(); Keyboard.Focus(box); }
+
+        // ---- 1.6: several results at once. Ctrl+click adds / takes out a file row, Shift+click or Shift+Up / Down picks a run of them;
+        // Enter, Ctrl+Enter, Ctrl+C, Ctrl+Shift+C and Delete then work on all of them. Esc (or a plain click / arrow) lets them go.
+        public int MarkedCount { get { return marked.Count; } }
+        public bool IsMarked(int i) { return marked.Contains(i); }
+        // what the actions work on: the picked rows when there are several, else the selected one
+        public List<Result> Chosen
+        {
+            get
+            {
+                if (marked.Count > 1) return marked.Where(i => i < items.Count).Select(i => items[i]).ToList();
+                var r = Selected; return r == null ? new List<Result>() : new List<Result> { r };
+            }
+        }
+        public void ClearMarks() { if (marked.Count == 0 && anchor < 0) return; marked.Clear(); anchor = -1; for (int k = 0; k < rows.Count; k++) Paint(k); UpdateStatus(); }
+        public void ToggleMark(int i)
+        {
+            if (i < 0 || i >= items.Count || !IsFile(items[i])) return;
+            if (marked.Count == 0 && sel >= 0 && sel != i && IsFile(Selected)) marked.Add(sel);   // the one you were on comes along
+            if (!marked.Remove(i)) marked.Add(i);
+            anchor = i;
+            if (marked.Count == 1) { int only = marked.Min; marked.Clear(); Select(only); } else Select(i);   // one left: just the selected row again
+            UpdateStatus();
+        }
+        public void MarkTo(int i)
+        {
+            if (i < 0 || i >= items.Count) return;
+            if (anchor < 0) anchor = sel >= 0 ? sel : i;
+            marked.Clear();
+            for (int k = Math.Min(anchor, i); k <= Math.Max(anchor, i); k++) if (IsFile(items[k])) marked.Add(k);
+            Select(i); UpdateStatus();
+        }
+        public void ExtendTo(int i) { if (rows.Count == 0) return; MarkTo(Math.Max(0, Math.Min(rows.Count - 1, i))); }   // Shift+Up / Down
+        public void GoMany(bool folders)
+        {
+            var list = Chosen.Where(IsFile).ToList(); if (list.Count == 0 || ActMany == null) return;
+            if (!folders && list.Count > 12 && !Ask("Open all " + list.Count + " of them?")) return;
+            if (NoteSearch != null && box.Text.Trim().Length > 0) NoteSearch(box.Text, scope);
+            HideNow();
+            var err = ActMany(list, folders ? "folders" : "open");
+            if (err != null && Failed != null) Failed(err);
+        }
+        public string DoMany(string action)
+        {
+            var list = Chosen.Where(IsFile).ToList(); if (list.Count == 0 || ActMany == null) return "Nothing to do with that.";
+            string err;
+            switch (action)
+            {
+                case "recycle":
+                    {
+                        int dirs = list.Count(x => x.IsDir);
+                        if (!Ask("Move these " + list.Count + " items to the Recycle Bin?" + (dirs > 0 ? "\n\n" + (dirs == 1 ? "One of them is a folder - everything in it goes too." : dirs + " of them are folders - everything in them goes too.") : "") + "\n\nYou can restore them from the Recycle Bin.")) return "cancelled";
+                        err = ActMany(list, action);
+                        if (err == null) { if (Done != null) Done("Moved " + list.Count + " to the Recycle Bin"); ClearMarks(); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Sync ? 1 : 700) }; t.Tick += (s, e) => { t.Stop(); Run(); }; t.Start(); }
+                        break;
+                    }
+                case "copyfiles":
+                    err = ActMany(list, action);
+                    if (err == null) { if (Done != null) Done("Copied " + list.Count + " - paste them in Explorer"); HideNow(); }
+                    break;
+                case "copypaths":
+                    err = ActMany(list, action);
+                    if (err == null) { if (Done != null) Done("Copied " + list.Count + " paths"); HideNow(); }
+                    break;
+                default: err = ActMany(list, action); break;
+            }
+            if (err != null && Failed != null) Failed(err);
+            return err;
+        }
         // Enter on a saved / recent search: it goes in the box (with its folder chip) and runs
         public void RunSearch(Result r)
         {
@@ -295,6 +439,7 @@ namespace HallowFind
             if (hiding || !IsVisible) return; hiding = true; tick.Stop(); HiddenAt = DateTime.UtcNow;
             Hide();
             saveBar.Visibility = Visibility.Collapsed; saveQuery = null;   // 1.4: an unfinished save is dropped
+            renameBar.Visibility = Visibility.Collapsed; renaming = null; marked.Clear(); anchor = -1;   // 1.6: so is an unfinished rename, and the picked rows
             if (scope != null) { scope = null; FillScopeChip(); }   // the next Alt+Space searches everywhere again
         }
         public bool Showing { get { return IsVisible && !hiding; } }
@@ -316,7 +461,7 @@ namespace HallowFind
         }
         public void Apply(SearchResults r)
         {
-            Last = r; items = r.Items; rows.Clear(); list.Children.Clear(); hover = -1;
+            Last = r; items = r.Items; rows.Clear(); list.Children.Clear(); hover = -1; marked.Clear(); anchor = -1;   // (1.6: a new list lets the picked rows go)
             sel = items.Count > 0 ? 0 : -1;
 
             string group = null;
@@ -449,12 +594,22 @@ namespace HallowFind
             var hint = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Tag = "hint" };
             hint.Children.Add(KeyChip("Enter", it.Hint.ToLowerInvariant()));
             right.Children.Add(hint);
+            var mark = Icons.Make("circle-check", 14, Accent.Brush); mark.Tag = "mark"; mark.Visibility = Visibility.Collapsed; mark.VerticalAlignment = VerticalAlignment.Center; mark.Margin = new Thickness(8, 0, 6, 0);   // 1.6: picked (Ctrl / Shift)
+            right.Children.Add(mark);
             Grid.SetColumn(right, 2); g.Children.Add(right);
             b.Child = g;
             b.MouseEnter += (s, e) => Paint(index);
             b.MouseLeave += (s, e) => Paint(index);
-            b.MouseLeftButtonUp += (s, e) => { if (InButton(e.OriginalSource as DependencyObject, b)) return; Select(index); Go((Keyboard.Modifiers & ModifierKeys.Control) != 0); };
-            b.MouseRightButtonUp += (s, e) => { Select(index); OpenMenu(b); e.Handled = true; };
+            b.MouseLeftButtonUp += (s, e) =>
+            {
+                if (InButton(e.OriginalSource as DependencyObject, b)) return;
+                var m = Keyboard.Modifiers; bool ctrl = (m & ModifierKeys.Control) != 0, shift = (m & ModifierKeys.Shift) != 0;
+                // 1.6: Ctrl+click / Shift+click on files and folders picks several (Ctrl+click on other rows still opens the folder, as before)
+                if (IsFile(it) && ctrl && !shift) { ToggleMark(index); return; }
+                if (IsFile(it) && shift) { MarkTo(index); return; }
+                ClearMarks(); Select(index); Go(ctrl);
+            };
+            b.MouseRightButtonUp += (s, e) => { if (!marked.Contains(index)) ClearMarks(); Select(index); OpenMenu(b); e.Handled = true; };
             return b;
         }
         static bool InButton(DependencyObject d, DependencyObject stop)
@@ -467,14 +622,21 @@ namespace HallowFind
         void Paint(int k)
         {
             if (k < 0 || k >= rows.Count) return;
-            var b = rows[k]; bool on = k == sel, over = b.IsMouseOver || k == hover;
-            b.Background = on ? Ui.Res("PanelHi") : over ? Pal.Tint(Look.IsLight ? (byte)150 : (byte)110, "#2E2639") : Brushes.Transparent;
+            var b = rows[k]; bool on = k == sel, over = b.IsMouseOver || k == hover, many = marked.Count > 1, mk = many && marked.Contains(k);
+            b.Background = on || mk ? Ui.Res("PanelHi") : over ? Pal.Tint(Look.IsLight ? (byte)150 : (byte)110, "#2E2639") : Brushes.Transparent;
             var g = b.Child as Grid; if (g == null) return;
             foreach (var sp in g.Children.OfType<StackPanel>())
-                foreach (var c in sp.Children.OfType<FrameworkElement>())
+                foreach (var c in sp.Children.OfType<FrameworkElement>().ToList())
                 {
-                    if ((c.Tag as string) == "acts") c.Visibility = on || over ? Visibility.Visible : Visibility.Hidden;
-                    if ((c.Tag as string) == "hint") c.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                    var tag = c.Tag as string;
+                    if (tag == "acts") c.Visibility = !many && (on || over) ? Visibility.Visible : Visibility.Hidden;   // 1.6: with several picked, the keys work on all of them
+                    if (tag == "mark") c.Visibility = mk ? Visibility.Visible : Visibility.Collapsed;
+                    if (tag == "hint")
+                    {
+                        c.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                        var hp = c as StackPanel;
+                        if (on && hp != null && k < items.Count) { hp.Children.Clear(); hp.Children.Add(KeyChip("Enter", mk ? "open " + marked.Count : items[k].Hint.ToLowerInvariant())); }
+                    }
                 }
         }
         // --snap: the actions a row shows under the mouse
@@ -556,28 +718,42 @@ namespace HallowFind
                 if (key == Key.Escape) { e.Handled = true; CancelSave(); return; }
                 if (saveName.IsKeyboardFocusWithin) { if (key == Key.Enter) { e.Handled = true; CommitSave(); } return; }
             }
+            // 1.6: so has the rename strip (Enter renames, Esc keeps the name)
+            if (RenameBarOpen)
+            {
+                if (key == Key.Escape) { e.Handled = true; CancelRename(); return; }
+                if (renameName.IsKeyboardFocusWithin) { if (key == Key.Enter) { e.Handled = true; CommitRename(); } return; }
+            }
+            bool many = marked.Count > 1;
             switch (key)
             {
-                case Key.Escape: e.Handled = true; HideNow(); return;
+                case Key.Escape: e.Handled = true; if (many) { ClearMarks(); return; } HideNow(); return;   // 1.6: first lets the picked rows go
                 case Key.S:
                     if (ctrl && !alt && !shift) { e.Handled = true; ShowSaveBar(box.Text, scope); } return;
-                case Key.Down: e.Handled = true; Select(sel + 1); return;
-                case Key.Up: e.Handled = true; Select(sel - 1); return;
-                case Key.PageDown: e.Handled = true; Select(sel + 6); return;
-                case Key.PageUp: e.Handled = true; Select(sel - 6); return;
-                case Key.Tab: e.Handled = true; JumpGroup(shift ? -1 : 1); return;
+                case Key.F2: e.Handled = true; ShowRenameBar(); return;   // 1.6
+                case Key.T:
+                    if (ctrl && !alt && !shift && IsFile(Selected)) { e.Handled = true; DoAction("terminal"); } return;   // 1.6: a terminal in its folder
+                case Key.Down: e.Handled = true; if (shift) { ExtendTo(sel + 1); return; } ClearMarks(); Select(sel + 1); return;
+                case Key.Up: e.Handled = true; if (shift) { ExtendTo(sel - 1); return; } ClearMarks(); Select(sel - 1); return;
+                case Key.PageDown: e.Handled = true; ClearMarks(); Select(sel + 6); return;
+                case Key.PageUp: e.Handled = true; ClearMarks(); Select(sel - 6); return;
+                case Key.Tab: e.Handled = true; ClearMarks(); JumpGroup(shift ? -1 : 1); return;
                 case Key.Enter:
                     e.Handled = true;
                     if (alt) { if (IsFile(Selected)) DoAction("properties"); return; }
+                    if (many) { GoMany(ctrl); return; }
                     Go(ctrl); return;
                 case Key.P:
                     if (ctrl && shift && !alt) { e.Handled = true; Pin(); return; }
                     if (ctrl && !alt) { e.Handled = true; PreviewOn = !PreviewOn; } return;
                 case Key.C:
+                    if (ctrl && shift && many) { e.Handled = true; DoMany("copypaths"); return; }
                     if (ctrl && shift && Selected != null && CopyPath != null) { e.Handled = true; var err = CopyPath(Selected); if (err == null) HideNow(); return; }
+                    if (ctrl && !shift && box.SelectionLength == 0 && many) { e.Handled = true; DoMany("copyfiles"); return; }
                     if (ctrl && !shift && box.SelectionLength == 0 && IsFile(Selected)) { e.Handled = true; DoAction("copyfile"); }
                     return;
                 case Key.Delete:
+                    if (!ctrl && !alt && box.SelectionLength == 0 && box.CaretIndex >= box.Text.Length && many) { e.Handled = true; DoMany("recycle"); return; }   // 1.6 (asks first)
                     if (!ctrl && !alt && box.SelectionLength == 0 && box.CaretIndex >= box.Text.Length && Selected != null && Selected.SavedName != null) { e.Handled = true; DeleteSelectedSaved(); return; }   // 1.4 (asks first)
                     if (!ctrl && !alt && box.SelectionLength == 0 && box.CaretIndex >= box.Text.Length && IsFile(Selected)) { e.Handled = true; DoAction("recycle"); }
                     return;
@@ -621,7 +797,7 @@ namespace HallowFind
                     err = Act(r, action);
                     if (err == null) { if (Done != null) Done("Moved to the Recycle Bin"); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Sync ? 1 : 700) }; t.Tick += (s, e) => { t.Stop(); Run(); }; t.Start(); }
                     break;
-                case "properties": case "openwith": case "files":
+                case "properties": case "openwith": case "files": case "terminal":
                     if (!Sync) HideNow();   // Windows' own window takes over
                     err = Act(r, action);
                     break;
@@ -646,6 +822,7 @@ namespace HallowFind
         {
             var m = new ContextMenu();
             Func<string, string, Action, MenuItem> add = (text, gesture, a) => { var it = new MenuItem { Header = text, InputGestureText = gesture }; it.Click += (s, e) => a(); m.Items.Add(it); return it; };
+            if (marked.Count > 1 && IsFile(r)) return ManyMenu(m, add);   // 1.6: several picked
             add(r.Hint, "Enter", () => Go(false));
             if (r.Search != null)
             {
@@ -667,6 +844,8 @@ namespace HallowFind
             {
                 if (!r.IsDir) add("Open with...", null, () => DoAction("openwith"));
                 if (FilesInstalled != null && FilesInstalled()) add("Open in Hallow Files", null, () => DoAction("files"));
+                add("Open in Terminal", "Ctrl+T", () => DoAction("terminal"));   // 1.6
+                if (RenameTo != null) add("Rename...", "F2", () => ShowRenameBar());
                 m.Items.Add(new Separator());
                 add("Copy", "Ctrl+C", () => DoAction("copyfile"));
             }
@@ -678,6 +857,20 @@ namespace HallowFind
                 add("Move to the Recycle Bin", "Delete", () => DoAction("recycle"));
                 add("Properties", "Alt+Enter", () => DoAction("properties"));
             }
+            return m;
+        }
+        // 1.6: the menu for several picked rows
+        ContextMenu ManyMenu(ContextMenu m, Func<string, string, Action, MenuItem> add)
+        {
+            int n = marked.Count;
+            add("Open all " + n, "Enter", () => GoMany(false));
+            add("Open the folders they're in", "Ctrl+Enter", () => GoMany(true));
+            m.Items.Add(new Separator());
+            add("Copy " + n + " items", "Ctrl+C", () => DoMany("copyfiles"));
+            add("Copy " + n + " paths", "Ctrl+Shift+C", () => DoMany("copypaths"));
+            m.Items.Add(new Separator());
+            add("Move " + n + " to the Recycle Bin", "Delete", () => DoMany("recycle"));
+            add("Let them go", "Esc", () => ClearMarks());
             return m;
         }
         void OpenMenu(FrameworkElement at)
@@ -772,6 +965,9 @@ namespace HallowFind
             statusIconHost.Child = Icons.Make(Icons.Has(st[0]) ? st[0] : "hard-drive", 12, st[0] == "spinner" || st[0] == "pause" ? Accent.Brush : (Brush)Ui.Res("Muted"));
             if (Last != null && Last.FileTotal > 0 && (!string.IsNullOrEmpty(Last.Text) || Last.Scope != null))
                 status.Text = Last.FileTotal.ToString("#,0", CultureInfo.InvariantCulture) + (Last.FileTotal == 1 ? " match" : " matches") + " in " + Last.FileMs.ToString(Last.FileMs < 10 ? "0.0" : "0", CultureInfo.InvariantCulture) + " ms   ·   " + st[1];
+            // 1.6: several picked - say how many, and what the keys do with them
+            if (footKeys != null) footKeys.Text = marked.Count > 1 ? FootKeysMany : FootKeys;
+            if (marked.Count > 1) { status.Text = marked.Count + " picked"; statusIconHost.Child = Icons.Make("circle-check", 12, Accent.Brush); }
         }
     }
 }

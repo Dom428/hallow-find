@@ -53,6 +53,8 @@ namespace HallowFind
         [DataMember] public bool SkipHidden;                    // leave hidden and system files out
         [DataMember] public bool PauseForGames = true;          // pause the walk while a game / full-screen app runs
         [DataMember] public bool RefreshAtStart = true;         // re-walk in the background after loading index.bin (catches changes made while closed)
+        [DataMember] public bool QuickCatchUp = true;           // 1.6: ... by listing only the folders whose time changed (off = a full walk every start)
+        [DataMember] public int FullWalkDays = 7;               // 1.6: a full walk at start at least this often all the same
         [DataMember] public List<string> TestRoots;             // test mode only: folders (inside the test folder) to index
         [DataMember] public List<KnownDrive> Removable;         // USB sticks / SD cards you switched on (by volume serial), indexed while plugged in
         [DataMember] public List<string> NetworkShares;         // \\server\share or a mapped letter you added
@@ -72,7 +74,7 @@ namespace HallowFind
         [DataMember] public string LastCrashShown;
         [DataMember] public bool TrayHintShown;
 
-        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; NetworkRefreshMinutes = 30; ContentMaxKb = 1024; RememberOpened = true; RememberSearches = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
+        [OnDeserializing] void Defaults(StreamingContext c) { Engine = "google"; WebFallback = true; PauseForGames = true; RefreshAtStart = true; QuickCatchUp = true; FullWalkDays = 7; NetworkRefreshMinutes = 30; ContentMaxKb = 1024; RememberOpened = true; RememberSearches = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowFind.Look.Follow; }
 
         public void Fix()
         {
@@ -87,6 +89,7 @@ namespace HallowFind
             if (ContentMaxKb != 256 && ContentMaxKb != 4096) ContentMaxKb = 1024;
             Removable = Removable.Where(d => d != null && !string.IsNullOrEmpty(d.Id)).GroupBy(d => d.Id, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
             NetworkShares = NetworkShares.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim().TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (FullWalkDays < 1 || FullWalkDays > 90) FullWalkDays = 7;
             NetworkRefreshMinutes = Math.Max(5, Math.Min(1440, NetworkRefreshMinutes <= 0 ? 30 : NetworkRefreshMinutes));
             if (!Web.Engines.ContainsKey(Engine ?? "")) Engine = "google";
             Excludes = Excludes.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim().TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();

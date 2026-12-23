@@ -1,9 +1,20 @@
-HALLOW FIND 1.5 - instant search for Windows 11
+HALLOW FIND 1.6 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+NEW IN 1.6
+- Starts catch up much faster: only the folders that changed while Hallow Find was closed are looked at again (a full walk
+  still runs once a week; Settings > Index > "Quick catch-up").
+- regex: searches with plain text in them (regex:report_\d+\.pdf) are about 30x faster.
+- Search inside files also reads OpenDocument (.odt .ods .odp) and old Word / Excel files (.doc .xls, 97-2003). Not read:
+  encrypted files, Word 6/95, Excel 5/95, .ppt.
+- F2 renames a result (File Explorer's Undo puts the old name back), Ctrl+T opens a terminal in its folder, and Ctrl+click /
+  Shift+click picks several results to open, copy or move to the Recycle Bin together (asks first). Ctrl+click no longer
+  opens the folder - Ctrl+Enter still does.
+- Saved searches show how many matches they have.
 
 NEW IN 1.5
 - Folder sizes: folder rows (and the preview) show everything in the folder added up, and  folder: size:>1gb  finds the

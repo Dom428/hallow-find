@@ -22,14 +22,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Find")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("Instant search: files on every drive, apps, sums, the web, settings")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyFileVersion("1.6.0.0")]
 
 namespace HallowFind
 {
     public static class Program
     {
-        public const string Version = "1.5";
+        public const string Version = "1.6";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -140,6 +140,7 @@ namespace HallowFind
             Drives = snap ? FakeDrives.Sample() : Paths.TestMode ? new FakeDrives() : (IDriveSource)new RealDrives();
             try { driveList = Drives.List(); } catch { }
             Index.RootsProvider = Roots; Index.ExcludesProvider = BuildExcludes; Index.SkipHidden = () => S.SkipHidden; Index.RootKind = RootKind;
+            Index.QuickCatchUp = () => S.QuickCatchUp; Index.FullWalkDays = () => S.FullWalkDays;   // 1.6
             Index.IndexFile = snap ? null : Paths.IndexFile; Index.IgnoreDir = Paths.IndexDir; Index.IgnoreDir2 = Paths.Dir;
             // 1.2: recent files / frequent folders / pins, and search inside files
             History = new History(snap ? null : History.DefaultFile); if (!snap) History.Load();
@@ -462,11 +463,22 @@ namespace HallowFind
             var ix = Index.Live; var sb = new StringBuilder();
             if (Index.LastRebuild.HasValue && Index.LastRebuild.Value.Year > 2000)
                 sb.Append("Last full walk " + Index.LastRebuild.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " (took " + Secs(Index.LastRebuildSeconds) + ").  ");
+            sb.Append(CatchUpText());
             if (ix != null) sb.Append("About " + (ix.MemoryBytes / (1024 * 1024)) + " MB of memory");
             long size = 0; try { if (Index.IndexFile != null && File.Exists(Index.IndexFile)) size = new FileInfo(Index.IndexFile).Length; } catch { }
             if (size > 0) sb.Append("; index.bin " + Searcher.Size(size));
             sb.Append(".  Watching " + Index.WatcherCount + " folders for changes.");
             return sb.ToString();
+        }
+        // 1.6: how this start caught up ("" before it has)
+        public string CatchUpText()
+        {
+            if (Index.CatchingUp) return "";
+            if (Index.LastCatchUp.HasValue)
+                return "Caught up at start in " + (Index.LastCatchUpSeconds < 10 ? Index.LastCatchUpSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s" : Secs(Index.LastCatchUpSeconds)) + ": " +
+                    (Index.CatchUpChanged == 0 ? "no folder had changed" : N(Index.CatchUpChanged) + (Index.CatchUpChanged == 1 ? " folder" : " folders") + " had changed") + " (of " + N(Index.CatchUpFolders) + ").  ";
+            if (Index.CatchUpNote != null) return "This start walked everything: " + Index.CatchUpNote + ".  ";
+            return "";
         }
         static string Secs(double s) { return s < 90 ? Math.Round(s) + " s" : (int)(s / 60) + " min " + (int)(s % 60) + " s"; }
 
@@ -487,6 +499,7 @@ namespace HallowFind
             p.Pick = (r, folder) => Searcher.Run(r, folder, Launcher);
             p.CopyPath = r => r.Path == null ? "Nothing to copy." : Launcher.CopyText(r.Path);
             p.Act = Act;
+            p.RenameTo = RenameResult; p.RenameCheck = RenameProblem; p.ActMany = ActMany;   // 1.6
             p.FilesInstalled = () => SnapMode || FileOps.FilesInstalled();
             p.FolderItems = FolderItems;
             p.Status = () => StatusLine(true);
@@ -526,12 +539,64 @@ namespace HallowFind
                         if (err == null) Index.Touch(r.Path);   // out of the index now, not when the watcher gets to it
                         return err;
                     }
+                case "terminal":   // 1.6: a terminal in the folder (a file: the folder it's in)
+                    {
+                        var folder = r.IsDir ? r.Path : Path.GetDirectoryName(r.Path);
+                        return string.IsNullOrEmpty(folder) ? "No folder to open a terminal in." : Launcher.Terminal(folder.Length > 3 ? folder.TrimEnd('\\') : folder);
+                    }
                 case "files":
                     {
                         if (!SnapMode && !FileOps.FilesInstalled()) return "Hallow Files isn't installed.";
                         var folder = r.IsDir ? r.Path : Path.GetDirectoryName(r.Path);
                         if (folder.Length > 3) folder = folder.TrimEnd('\\'); else if (folder.Length == 2) folder += "\\";
                         return Launcher.Run(FileOps.FilesExe(), folder.Contains(' ') ? "\"" + folder + "\"" : folder);   // (a quoted "C:\" would swallow its quote)
+                    }
+            }
+            return "Unknown action.";
+        }
+        // 1.6: F2 - the search bar's rename strip. The name is checked first (the index says what's in the folder; the disk has the last word)
+        public string RenameProblem(Result r, string newName)
+        {
+            if (!Groups.IsFile(r)) return "Only files and folders can be renamed.";
+            Func<string, bool> exists = p => File.Exists(p) || Directory.Exists(p);
+            if (SnapMode) exists = p => { var ix = Index.Live; if (ix == null) return false; ix.Lock.EnterReadLock(); try { return ix.Find(p) >= 0; } finally { ix.Lock.ExitReadLock(); } };   // --snap: the made-up index, never the disk
+            return FileOps.RenameProblem(r.Path, newName, exists);
+        }
+        public string RenameResult(Result r, string newName)
+        {
+            var why = RenameProblem(r, newName); if (why != null) return why;
+            var err = Launcher.Rename(r.Path, newName);
+            if (err == null) { Index.Touch(r.Path); Index.Touch(Path.Combine(Path.GetDirectoryName(r.Path.TrimEnd('\\')), newName)); }   // in the index now, not when the watcher gets to it
+            return err;
+        }
+        // 1.6: several results at once (Ctrl / Shift + click, Shift + arrows): open | folders | copyfiles | copypaths | recycle
+        public string ActMany(List<Result> rs, string action)
+        {
+            var files = (rs ?? new List<Result>()).Where(Groups.IsFile).ToList();
+            if (files.Count == 0) return "Nothing to do with that.";
+            var paths = files.Select(x => x.Path).ToList();
+            switch (action)
+            {
+                case "open":
+                    {
+                        string first = null;
+                        foreach (var x in files) { var e = Searcher.Run(x, false, Launcher); if (e != null && first == null) first = e; }
+                        return first;
+                    }
+                case "folders":
+                    {
+                        string first = null;
+                        foreach (var x in files.GroupBy(x => Path.GetDirectoryName(x.Path.TrimEnd('\\')) ?? x.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
+                        { var e = Searcher.Run(x, true, Launcher); if (e != null && first == null) first = e; }
+                        return first;
+                    }
+                case "copyfiles": return Launcher.CopyFiles(paths);
+                case "copypaths": return Launcher.CopyText(string.Join("\r\n", paths));
+                case "recycle":
+                    {
+                        var err = Launcher.RecycleMany(paths);
+                        foreach (var p in paths) Index.Touch(p);
+                        return err;
                     }
             }
             return "Unknown action.";

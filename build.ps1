@@ -4,7 +4,9 @@
 #                        filters, ranking, calculator and units, web queries, settings list, the 1.5 million entry search timing,
 #                        pipe / status contents; 1.2: inside-files index and indexer, history / pins, the wrapping preview;
 #                        1.4: documents inside files (.docx / .xlsx / .pptx / .pdf), saved and recent searches;
-#                        1.5: folder sizes, size: on folders, wildcards inside words (+ timing), recently opened files in ranking -
+#                        1.5: folder sizes, size: on folders, wildcards inside words (+ timing), recently opened files in ranking;
+#                        1.6: catch-up at start by folder times, regex pre-filter (+ timing), .odt / .doc / .xls, rename / terminal /
+#                        several results, saved search counts; tests\FindTests.exe --bench-catchup times a 200,000 file made-up tree -
 #                        nothing is launched, no hotkey is registered, only the test folder is indexed)
 param([switch]$Tests)
 $ErrorActionPreference = 'Stop'

@@ -46,6 +46,12 @@ namespace HallowFind
                 // 1.5: folder sizes (size: on folders, sizes on the folder rows) and wildcards inside words
                 shot("folder: size:>1gb", "folder-sizes");
                 shot("b?ck*2026", "wildcard");
+                // 1.6: renaming (F2) - the strip, and a name Windows won't take; several results picked with Ctrl+click
+                p.Text = "invoice-10"; p.Run(); p.SelectIndex(p.Last.Items.FindIndex(Groups.IsFile)); p.ShowRenameBar();
+                Snap.Save(p, Path.Combine(dir, "popup-rename-" + look + ".png"), p.Width, 0);
+                p.RenameName = "invoice 1041?.pdf"; Snap.Save(p, Path.Combine(dir, "popup-rename-problem-" + look + ".png"), p.Width, 0); p.CancelRename();
+                p.Text = "invoice-10"; p.Run(); { int f0 = p.Last.Items.FindIndex(Groups.IsFile); p.SelectIndex(f0); p.ToggleMark(f0 + 1); p.ToggleMark(f0 + 3); p.ToggleMark(f0 + 4); }
+                Snap.Save(p, Path.Combine(dir, "popup-many-" + look + ".png"), p.Width, 0); p.ClearMarks();
                 c.Index.SnapWalking(true, 812344, 0, "C:");
                 shot("budget 2026", "indexing");
                 c.Index.SnapReady(sample);
@@ -120,6 +126,7 @@ namespace HallowFind
             var c = new Controller(true);
             c.Now = () => When;
             c.Index.SnapReady(sample); c.Index.SnapWatchers = 23;
+            c.Index.LastCatchUp = When.ToUniversalTime().AddHours(-3); c.Index.LastCatchUpSeconds = 1.4; c.Index.CatchUpFolders = 18422; c.Index.CatchUpChanged = 37;   // 1.6
             c.Hallow.RefreshNow();
             c.S.Excludes.Add(@"C:\Users\Alex\Videos\Raw footage");
             c.S.Excludes.Add(@"D:\VM images");

@@ -36,7 +36,7 @@ namespace HallowFind
         public List<string> Highlight; // words to show in bold in the title
         public long FolderSize = -1;   // 1.5: a folder from the index: everything in it added up (-1 = not known)
         public string Search, SearchScope, SavedName;   // 1.4: a saved / recent search - Enter puts it in the box (and the folder chip)
-        public bool SavedPinned;
+        public bool SavedPinned; public int SavedCount = -1;   // 1.6: what a saved search finds now (-1 = not counted)
         public string Hint { get { return Copy != null ? "Copy" : Hallow != null ? "Run" : Group == Groups.Web || Search != null ? "Search" : App != null ? "Run" : "Open"; } }
     }
 
@@ -63,6 +63,11 @@ namespace HallowFind
         string OpenWith(string path);       // Windows' "Open with" dialog
         string Recycle(string path);        // to the Recycle Bin (the search bar asks first)
         string Run(string exe, string args); // another program (Hallow Files)
+        // 1.6
+        string Rename(string path, string newName);   // through IFileOperation (undo in Explorer); the search bar checks the name first
+        string Terminal(string folder);              // Windows Terminal (or PowerShell) opened in that folder
+        string CopyFiles(IList<string> paths);       // several files, as one Explorer copy
+        string RecycleMany(IList<string> paths);     // several to the Recycle Bin in one go (the search bar asks first)
     }
     public class RealLauncher : ILauncher
     {
@@ -91,6 +96,19 @@ namespace HallowFind
         public string Properties(string path) { return FileOps.Properties(path); }
         public string OpenWith(string path) { return FileOps.OpenWith(path); }
         public string Recycle(string path) { return FileOps.DeleteOnSta(path, true); }
+        public string Rename(string path, string newName) { return FileOps.RenameOnSta(path, newName); }
+        public string CopyFiles(IList<string> paths) { return FileOps.CopyFiles(paths); }
+        public string RecycleMany(IList<string> paths) { return FileOps.DeleteOnSta(paths, true); }
+        public string Terminal(string folder)
+        {
+            try
+            {
+                if (!Directory.Exists(folder)) return "That folder isn't there any more.";
+                var wt = FileOps.WtPath(); var c = FileOps.TerminalCommand(folder, File.Exists(wt), wt);
+                Process.Start(new ProcessStartInfo(c[0], c[1]) { UseShellExecute = true, WorkingDirectory = c[2] }); return null;
+            }
+            catch (Exception e) { return e.Message; }
+        }
         public string Run(string exe, string args)
         {
             try { Process.Start(new ProcessStartInfo(exe, args ?? "") { UseShellExecute = false }); return null; }
@@ -108,6 +126,10 @@ namespace HallowFind
         public string Properties(string path) { lock (Log) Log.Add("properties " + path); return null; }
         public string OpenWith(string path) { lock (Log) Log.Add("openwith " + path); return null; }
         public string Recycle(string path) { lock (Log) Log.Add("recycle " + path); return null; }
+        public string Rename(string path, string newName) { lock (Log) Log.Add("rename " + path + " -> " + newName); return null; }
+        public string Terminal(string folder) { lock (Log) Log.Add("terminal " + folder); return null; }
+        public string CopyFiles(IList<string> paths) { lock (Log) Log.Add("copyfiles " + string.Join("|", paths)); return null; }
+        public string RecycleMany(IList<string> paths) { lock (Log) Log.Add("recyclemany " + string.Join("|", paths)); return null; }
         public string Run(string exe, string args) { lock (Log) Log.Add("run " + exe + " " + args); return null; }
     }
 
@@ -246,17 +268,55 @@ namespace HallowFind
             foreach (var s in History.SavedFor(words))
             {
                 if (typed != null && string.Equals(s.Query, typed, StringComparison.OrdinalIgnoreCase)) continue;
-                found.Add(SavedResult(s, words)); if (found.Count >= max) break;
+                found.Add(SavedResult(s, words, SavedCount(s))); if (found.Count >= max) break;   // 1.6: with its match count
             }
             if (found.Count == 0) return;
             int at = r.Items.FindIndex(x => x.Group != Groups.Pinned); if (at < 0) at = r.Items.Count;
             r.Items.InsertRange(at, found); r.GroupTotals[Groups.Saved] = words == null || words.Count == 0 ? History.Saved.Count : found.Count;
         }
-        public static Result SavedResult(SavedSearch s, IList<string> words)
+        public static Result SavedResult(SavedSearch s, IList<string> words) { return SavedResult(s, words, -1); }
+        public static Result SavedResult(SavedSearch s, IList<string> words, int count)
         {
             var folder = s.Scope == null ? null : System.IO.Path.GetFileName(s.Scope); if (string.IsNullOrEmpty(folder)) folder = s.Scope;
-            var sub = s.Query + (s.Scope == null ? "" : "  ·  in " + folder);
-            return new Result { Group = Groups.Saved, Title = s.Name, Sub = sub, Fa = s.Pinned ? "thumbtack" : "bookmark", Search = s.Query, SearchScope = s.Scope, SavedName = s.Name, SavedPinned = s.Pinned, Highlight = words == null ? null : words.ToList() };
+            var sub = (count >= 0 ? CountText(count) + "  ·  " : "") + s.Query + (s.Scope == null ? "" : "  ·  in " + folder);   // 1.6: how many it finds now
+            return new Result { Group = Groups.Saved, Title = s.Name, Sub = sub, Fa = s.Pinned ? "thumbtack" : "bookmark", Search = s.Query, SearchScope = s.Scope, SavedName = s.Name, SavedPinned = s.Pinned, Highlight = words == null ? null : words.ToList(), SavedCount = count };
+        }
+        public static string CountText(int n) { return n == 0 ? "No matches" : n.ToString("#,0", CultureInfo.InvariantCulture) + (n == 1 ? " match" : " matches"); }
+
+        // ---- 1.6: a saved search's match count (file searches and content: ones; -1 = not counted: a sum, the web, regex:, no index).
+        // Counted with the same search, top list left empty, and kept for SavedCountSeconds so the empty bar stays instant.
+        public int SavedCountSeconds = 30;
+        public int SavedCountRuns;   // tests: how many counts were really run (not from the cache)
+        class Counted { public FileIndex Ix; public ContentIndex Cx; public DateTime At; public int N; }
+        readonly Dictionary<string, Counted> counted = new Dictionary<string, Counted>(StringComparer.OrdinalIgnoreCase);
+        public int SavedCount(SavedSearch s)
+        {
+            if (s == null || string.IsNullOrWhiteSpace(s.Query)) return -1;
+            var t = s.Query.Trim(); var key = t + "|" + (s.Scope ?? ""); var now = Now();
+            string engine, wq;
+            bool content = t.StartsWith("content:", StringComparison.OrdinalIgnoreCase);
+            if (!content && (t.StartsWith("=") || t.StartsWith(">") || Web.Prefix(t, S == null ? "google" : S.Engine, out engine, out wq))) return -1;
+            var ix = content ? null : Index(); var cx = content && Content != null ? Content.Live : null;
+            if (content ? cx == null : ix == null) return -1;
+            Counted c;
+            lock (counted) if (counted.TryGetValue(key, out c) && c.Ix == ix && c.Cx == cx && (DateTime.UtcNow - c.At).TotalSeconds < SavedCountSeconds) return c.N;
+            int n;
+            if (content)
+            {
+                var words = ContentIndex.QueryWords(t.Substring(8)); if (words.Count == 0) return -1;
+                ContentIndexer.Search(cx, words, 1, out n);
+            }
+            else
+            {
+                var q = FileQuery.Parse(t, now); q.Scope = string.IsNullOrEmpty(s.Scope) ? null : s.Scope;
+                if (q.IsEmpty || q.Regex != null) return -1;   // (a regex may take its whole time budget - not on the empty bar)
+                var hits = FileSearch.Run(ix, q, 1, Native.Minutes(now.ToUniversalTime()), null);
+                if (hits.ScopeMissing) return -1;
+                n = hits.Total;
+            }
+            SavedCountRuns++;
+            lock (counted) { counted[key] = new Counted { Ix = ix, Cx = cx, At = DateTime.UtcNow, N = n }; if (counted.Count > 200) counted.Clear(); }
+            return n;
         }
         void AddSearches(SearchResults r)
         {

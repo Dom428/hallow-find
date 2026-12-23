@@ -162,6 +162,26 @@ namespace HallowFind
             }
             Version++;
         }
+        // 1.6: null = the index hangs together, else what's wrong (then the catch-up at start does a full walk instead). Cheap: one pass.
+        public string Check()
+        {
+            if (Count < 0 || Count > Parent.Length || PoolLen > Fold.Length) return "the arrays are shorter than the count";
+            int files = 0, dirs = 0;
+            for (int i = 0; i < Count; i++)
+            {
+                byte f = Flags[i]; if ((f & FDeleted) != 0) continue;
+                if ((f & FDir) != 0) dirs++; else files++;
+                int p = Parent[i];
+                if (p < 0) { if ((f & FRoot) == 0) return "an entry without a folder"; continue; }
+                if (p >= i) return "a folder after its own contents";
+                if ((Flags[p] & FDir) == 0) return "an entry inside a file";
+                if ((Flags[p] & FDeleted) != 0) return "an entry inside a removed folder";
+                if (NameOff[i] < 0 || NameOff[i] + NameLen[i] > PoolLen) return "a name outside the name pool";
+            }
+            if (files != Files || dirs != Dirs) return "the counts don't add up";
+            if (Roots.Count == 0 && Count > 0) return "no drives";
+            return null;
+        }
         bool IsDriveName(int i) { return NameLen[i] == 2 && Fold[NameOff[i] + 1] == ':'; }
         // the attributes an entry was added with (for copying it into another index)
         public uint Attrs(int i)
