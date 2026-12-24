@@ -1,9 +1,19 @@
-HALLOW FIND 1.6 - instant search for Windows 11
+HALLOW FIND 1.7 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+NEW IN 1.7
+- Search inside files for exact words:  content: "total due"  finds those words next to each other, in that order. -draft
+  leaves out files with that word, and filters work too:  content: "total due" -draft ext:pdf dm:month
+- The found words are marked in the line under each file.
+- Also reads old PowerPoint files (.ppt, 97-2003), numbers and dates in old Excel files (.xls), rich text (.rtf) and e-books
+  (.epub). Not read: encrypted or copy-protected files.
+- Your inside-files index is kept; the next update only reads old Excel files again and adds the new kinds.
+- Inside-files searches are more than twice as fast, and damaged or made-to-harm documents can't hang or close the app.
+- Switches, tabs and option buttons work for screen readers and other accessibility tools.
 
 NEW IN 1.6
 - Starts catch up much faster: only the folders that changed while Hallow Find was closed are looked at again (a full walk
@@ -61,6 +71,7 @@ SEARCH
 - Type: files and folders on every drive appear as you type, plus apps, Windows settings pages, Hallow commands, sums and a
   web search. Up / Down move, Tab jumps between groups, Enter opens, Ctrl+Enter opens the folder it's in, Esc closes.
 - Filters: ext:pdf   size:>100mb   modified:week   folder:   in:projects   path:src\main   regex:\d{4}   -word   "exact words"
+- Inside files: content: invoice "total due" -draft ext:pdf   (switch it on in Settings > Inside files)
 - Sums and units: 2*(3+4)^2   200 + 15%   sqrt 2   10 km to mi   5 GB in MB   100 f to c   70 kg   (Enter copies the answer)
 - The web: g weather (Google), ddg (DuckDuckGo), b (Bing), br (Brave), ? (your engine)
 - Hallow commands: > night   - whatever the running Hallow apps offer in Hallow Hub's menu

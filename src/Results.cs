@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace HallowFind
 {
@@ -34,6 +35,7 @@ namespace HallowFind
         public bool IsDir; public string Ext;
         public int Score;
         public List<string> Highlight; // words to show in bold in the title
+        public List<int[]> SubMarks;   // 1.7: parts of Sub to show in bold (start, length): the found words in a file's line
         public long FolderSize = -1;   // 1.5: a folder from the index: everything in it added up (-1 = not known)
         public string Search, SearchScope, SavedName;   // 1.4: a saved / recent search - Enter puts it in the box (and the folder chip)
         public bool SavedPinned; public int SavedCount = -1;   // 1.6: what a saved search finds now (-1 = not counted)
@@ -48,6 +50,7 @@ namespace HallowFind
         public int FileTotal; public double FileMs; public bool FileRefined;
         public List<string> Problems = new List<string>();
         public List<string> Notes = new List<string>();      // not problems, just worth saying (a regex search that hit its time limit)
+        public bool More;             // 1.7: exact words: files are still to be checked - searching the same text again goes on from here
         public string Mode = "all";   // all | calc | hallow | web | empty | scoped
         public string Scope;          // --in <folder>: the folder searched (shown as a chip; null = everywhere)
         public bool ScopeMissing;     // that folder isn't in the index
@@ -146,7 +149,8 @@ namespace HallowFind
         public ContentIndexer Content;                                      // search inside files (null / not built = off)
         public Func<string, bool> FileExists = File.Exists, DirExists = Directory.Exists;
         public Func<List<string>> RecentRoots = () => new List<string>();
-        public Func<string, List<string>, int, string> Snippet = ContentIndex.Snippet;   // the line around the words (--snap: made up)   // Desktop, Documents, Downloads: newest files there top up "Recent files"
+        public readonly ContentTexts Texts = new ContentTexts();                // 1.7: the text of the files shown / checked (--snap: made up)
+        // (RecentRoots:) Desktop, Documents, Downloads: newest files there top up "Recent files"
         readonly SearchCache cache = new SearchCache();
         readonly object gate = new object();
 
@@ -154,8 +158,10 @@ namespace HallowFind
         // scope = a folder (--in / open-in): only files and folders under it, nothing else (no apps, sums, web ...)
         public SearchResults Run(string text, string scope)
         {
-            lock (gate) return string.IsNullOrEmpty(scope) ? RunLocked(text ?? "") : RunScoped(text ?? "", scope);
+            int my = Interlocked.Increment(ref newest);   // 1.7: a search still checking files stops when a newer one arrives
+            lock (gate) { mine = my; return string.IsNullOrEmpty(scope) ? RunLocked(text ?? "") : RunScoped(text ?? "", scope); }
         }
+        int newest, mine;
         // 1.5: recently opened files rank a little higher in searches (only while "Remember what I open" is on)
         Dictionary<string, int> Boosts(int nowMin) { return History == null || S == null || !S.RememberOpened ? null : History.RecentBoosts(nowMin); }
         SearchResults RunScoped(string text, string scope)
@@ -303,8 +309,9 @@ namespace HallowFind
             int n;
             if (content)
             {
-                var words = ContentIndex.QueryWords(t.Substring(8)); if (words.Count == 0) return -1;
-                ContentIndexer.Search(cx, words, 1, out n);
+                var cq = ContentQuery.Parse(t.Substring(8), now); if (!cq.HasWords) return -1;
+                bool[] read; var ids = cx.Find(cq, out read); if (ids.Any(i => read[i])) return -1;   // 1.7: exact words mean reading files - not on the empty bar
+                n = ids.Count;
             }
             else
             {
@@ -421,20 +428,59 @@ namespace HallowFind
         void RunContent(SearchResults r, string rest, int nowMin)
         {
             r.Mode = "content";
-            var words = ContentIndex.QueryWords(rest);
+            var q = ContentQuery.Parse(rest, Now()); r.Problems.AddRange(q.Problems);
             var live = Content == null ? null : Content.Live;
             if (S != null && !S.ContentOn) { r.Notes.Add("Search inside files is off - turn it on in Settings > Inside files and pick the folders."); return; }
             if (live == null) { r.Notes.Add(Content != null && Content.Running ? "The inside-files index is still being built - try again in a moment." : "There's no inside-files index yet - pick folders in Settings > Inside files."); return; }
-            if (words.Count == 0) { r.Notes.Add("Type the words to look for inside files, e.g. content: invoice 2025"); return; }
-            int total; var top = ContentIndexer.Search(live, words, MaxFiles, out total);
+            if (!q.HasWords) { r.Notes.Add(q.Not.Count > 0 || q.Filter != null ? "Type a word to look for as well, e.g. content: invoice -draft ext:pdf" : "Type the words to look for inside files, e.g. content: invoice 2025   or   content: \"total due\""); return; }
             long cap = S == null ? 1024 * 1024 : (long)S.ContentMaxKb * 1024;
-            foreach (var f in top)
+            bool[] read; var ids = live.Find(q, out read); int total = ids.Count; var shown = q.Shown;
+            bool check = ids.Any(i => read[i]);
+            Action<ContentFile, string> add = (f, why) =>
             {
-                var folder = System.IO.Path.GetDirectoryName(f.Path); var snip = Snippet(f.Path, words, (int)Math.Min(int.MaxValue, cap));
-                r.Items.Add(new Result { Group = Groups.Content, Title = System.IO.Path.GetFileName(f.Path), Sub = snip != null ? snip + "  ·  " + ShortPath(folder, 30) : ShortPath(folder, 56), Fa = FaFor(System.IO.Path.GetExtension(f.Path), false), Target = f.Path, Path = f.Path, Ext = System.IO.Path.GetExtension(f.Path), Highlight = words });
+                var folder = System.IO.Path.GetDirectoryName(f.Path); var text = why != null ? null : Texts.Get(f.Path, cap).Text; var snip = why ?? (text == null ? null : q.Snippet(text));
+                r.Items.Add(new Result { Group = Groups.Content, Title = System.IO.Path.GetFileName(f.Path), Sub = snip != null ? snip + "  ·  " + ShortPath(folder, 30) : ShortPath(folder, 56), Fa = FaFor(System.IO.Path.GetExtension(f.Path), false), Target = f.Path, Path = f.Path, Ext = System.IO.Path.GetExtension(f.Path), Highlight = shown,
+                    SubMarks = why != null || snip == null ? null : q.Marks(snip, snip.IndexOf(":  ", StringComparison.Ordinal) + 3) });
+            };
+            if (!check)
+            {
+                foreach (var i in live.Best(ids, q, MaxFiles)) add(live.Files[i], null);
+                if (total > 0) r.GroupTotals[Groups.Content] = total;
+                return;
             }
-            if (total > 0) r.GroupTotals[Groups.Content] = total;
+            // ---- 1.7: exact words: the index only knows these files have the words, so they're read, best first, until there are enough
+            // to show. Each search gets a slice of time (CheckMs) and says what is left (More): the search bar then asks again, and what
+            // was checked before is remembered.
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (checkedFor == null || checkedKey != q.Key || checkedIn != live || (DateTime.UtcNow - checkedAt).TotalSeconds > 120) { checkedFor = new Dictionary<ContentFile, Verdict>(); checkedKey = q.Key; checkedIn = live; checkedAt = DateTime.UtcNow; }
+            int looked = 0, found = 0, fresh = 0; var unsure = new List<ContentFile>(); bool stopped = false;
+            foreach (var i in live.Best(ids, q, int.MaxValue))
+            {
+                if (found >= MaxFiles) break;
+                var f = live.Files[i]; var v = Verdict.Yes;
+                if (read[i] && !checkedFor.TryGetValue(f, out v))
+                {
+                    if (fresh > 0 && sw.ElapsedMilliseconds >= CheckMs || mine != Volatile.Read(ref newest)) { r.More = true; break; }
+                    if (checkedFor.Count >= MaxChecks) { stopped = true; break; }
+                    var t = Texts.Get(f.Path, cap); fresh++;
+                    v = t.State == ContentTexts.State.Gone ? Verdict.No : t.State != ContentTexts.State.Ok ? Verdict.Unsure : q.Fits(t.Text) ? (t.Cut && q.Not.Count > 0 ? Verdict.Unsure : Verdict.Yes) : t.Cut && !q.Not.Any(n => { int e; return ContentQuery.Find(t.Text, n.Words, n.Open, 0, out e) >= 0; }) ? Verdict.Unsure : Verdict.No;
+                    checkedFor[f] = v;
+                }
+                looked++;
+                if (v == Verdict.Yes) { found++; add(f, null); } else if (v == Verdict.Unsure) unsure.Add(f);
+            }
+            int left = total - looked;
+            if (!r.More) foreach (var f in unsure.Take(MaxFiles - found)) add(f, "Has the words - couldn't be opened to check them");
+            if (r.More) r.Notes.Add("Checking the files that have these words: " + CountN(looked) + " of " + CountN(total) + " so far...");
+            else if (stopped) r.Notes.Add("Checked " + CountN(looked) + " of the " + CountN(total) + " files that have these words, then stopped - add a word or a filter (ext:pdf, dm:month) to narrow it down.");
+            else if (left > 0) r.Notes.Add("These are the first " + found + ". " + CountN(left) + " more " + (left == 1 ? "file has" : "files have") + " all the words, but " + (left == 1 ? "wasn't" : "weren't") + " checked for the exact match.");
+            if (unsure.Count > 0 && !r.More) r.Notes.Add(CountN(unsure.Count) + (unsure.Count == 1 ? " file has the words but couldn't" : " files have the words but couldn't") + " be opened to check the exact match.");
+            if (r.Items.Count > 0) r.GroupTotals[Groups.Content] = !r.More && !stopped && left == 0 ? found + unsure.Count : r.Items.Count;
         }
+        enum Verdict { Yes, No, Unsure }
+        public int CheckMs = 150, MaxChecks = 20000;
+        Dictionary<ContentFile, Verdict> checkedFor; string checkedKey; ContentIndex checkedIn; DateTime checkedAt;
+        static string CountN(int n) { return n.ToString("#,0", CultureInfo.InvariantCulture); }
 
         void AddHallow(SearchResults r, IList<string> words, int max, bool all)
         {

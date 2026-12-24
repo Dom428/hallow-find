@@ -22,14 +22,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Find")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("Instant search: files on every drive, apps, sums, the web, settings")]
-[assembly: AssemblyVersion("1.6.0.0")]
-[assembly: AssemblyFileVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyFileVersion("1.7.0.0")]
 
 namespace HallowFind
 {
     public static class Program
     {
-        public const string Version = "1.6";
+        public const string Version = "1.7";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -495,7 +495,7 @@ namespace HallowFind
         public SearchPopup MakePopup()
         {
             var p = new SearchPopup();
-            p.Search = Searcher.Run;
+            p.Search = Searcher.Run; p.Hidden = Searcher.Texts.Clear;
             p.Pick = (r, folder) => Searcher.Run(r, folder, Launcher);
             p.CopyPath = r => r.Path == null ? "Nothing to copy." : Launcher.CopyText(r.Path);
             p.Act = Act;

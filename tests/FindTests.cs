@@ -45,6 +45,11 @@ namespace HallowFind.Tests
                 int nb; try { Tests16.Bench(Ok, args.Length > 1 && int.TryParse(args[1], out nb) ? nb : 200000); } catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
                 Cleanup(); Console.WriteLine(pass + " passed, " + fail + " failed"); return fail == 0 ? 0 : 1;
             }
+            if (args.Length > 0 && args[0] == "--bench-content")   // 1.7: only the inside-files search timing on a made-up index
+            {
+                int nb; try { Tests17.Bench(Ok, args.Length > 1 && int.TryParse(args[1], out nb) ? nb : 100000); } catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
+                Cleanup(); Console.WriteLine(pass + " passed, " + fail + " failed"); return fail == 0 ? 0 : 1;
+            }
             try
             {
                 Ok(Paths.TestMode && Paths.Dir == Dir && Paths.IndexDir == Dir && Paths.IndexFile.StartsWith(Dir), "test mode is on (data and index in the temp folder)");
@@ -79,6 +84,7 @@ namespace HallowFind.Tests
                 Tests14.All(Ok);   // tests\FindTests14.cs (1.4: documents inside files, saved and recent searches)
                 Tests15.All(Ok);   // tests\FindTests15.cs (1.5: folder sizes, wildcards inside words, recently opened files in ranking)
                 Tests16.All(Ok);   // tests\FindTests16.cs (1.6: catch-up at start, regex pre-filter, OpenDocument / old .doc / .xls, rename / terminal / several results, saved search counts)
+                Tests17.All(Ok);   // tests\FindTests17.cs (1.7: exact words / left-out words / filters inside files, marked lines, .ppt, .xls numbers, .rtf, .epub, hostile files, 1.6's index)
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();

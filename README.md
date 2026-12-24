@@ -5,6 +5,29 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.7
+
+- **Exact words inside files**: `content: "total due"` finds only files with those words **next to each other, in that order** (any
+  case; spaces, punctuation and line breaks between them don't matter; before the closing quote is typed the last word may be half
+  typed). **`-draft`** leaves out files with that whole word, `-"old copy"` those with these words together. The **filters** for
+  names now work after `content:` too: `ext:pdf`, `in:projects`, `path:`, `size:`, `dm:month`, `file:<name>`, `*.xls`.
+- How that works: the index knows which words a file has, not where, so it gives the files that have them all and those are read,
+  names with the words first, then newest first, until 8 are found. Each search checks for about 0.15 s, shows what it has and goes
+  on in the background; typing another letter stops it. What wasn't checked is said under the box: how many more files have the
+  words, a file that couldn't be opened (listed last, marked as not checked), or the stop after 20,000 files.
+- **The found words are marked** in the line under each file, and the line shown is the one with the exact words, or with the most
+  of your words (before: the first line with the first word).
+- **More kinds of documents**: old **PowerPoint .ppt** (97-2003: outline, text boxes, notes; no text left over from older saves),
+  **numbers in .xls cells** as the sheet shows them (rounded to the format's decimals, percent, dates as `2026-03-14`, formula
+  results; without thousands separators, so search `1234.50`), a row's cells on one line, **.rtf** and **.epub** (chapters in
+  reading order). Not read: encrypted or copy-protected files, dates in .xlsx cells (still Excel's day numbers).
+- **Your index stays**: `content.bin` from 1.6 works at once; the next update reads only the .xls files again (for their numbers)
+  and the new kinds. The file keeps the old format with 8 bytes added at the end, so going back to 1.6 works too.
+- **Faster**: on a made-up index of 100,000 files (the most it holds) a keystroke takes **73 -> 27-32 ms** (median).
+- **Damaged or hostile files**: every document has a time limit, zip documents a limit on what really comes out of them (not what
+  their headers claim), and nesting a depth limit. Fixes a crash: a PDF with thousands of brackets inside each other closed the app.
+- Switches, tabs and option buttons work for screen readers and other accessibility tools.
+
 ## What's new in 1.6
 
 - **Catching up at start without a full walk**: NTFS updates a folder's last-write time whenever something in it is added,
@@ -164,7 +187,7 @@ no service, and the index never leaves this PC. Part of the Hallow family (tray 
   when what you typed is one. Each group shows its best few ("8 of 12,345" for files).
 - The empty bar shows your recently launched apps and a few tips.
 - **Prefixes**: `= 2+2` (calculator only), `> night` (Hallow commands only), `g weather` / `ddg` / `b` / `br` / `? cats`
-  (the web only), `content: words` (inside files, 1.2).
+  (the web only), `content: words` (inside files, 1.2; 1.7: `"exact words"`, `-word` and filters).
 - The empty bar (1.2): **Pinned**, **Recent apps**, **Recent files**, **Frequent folders** - and the tips while there's little else.
 
 ## Files: how the index works
@@ -227,6 +250,11 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 
 ### Measured
 
+- **1.7 inside files** (`tests\FindTests.exe --bench-content`): a made-up index of 100,000 files with about 250 different words each
+  (60,000 words), 10 searches typed letter by letter (115 keystrokes): 1.6 median 73 ms, p95 121 ms, max 143 ms; **1.7 median 27-32 ms,
+  p95 43-59 ms, max 48-66 ms** (three runs). Exact words on 20,000 made-up files on the disk (warm cache): first answer 25-32 ms when
+  matches are common; when 19,904 files have the words but hardly any has them together: 0.15 s to the first answer, about 0.12 ms
+  a file after that.
 - **Real `C:\` walk** on the development PC (read-only, one time, `--time-walk`): **45.9 s** for **1,593,386 entries**
   (1,403,923 files, 189,463 folders; 120 unreadable folders skipped), index.bin 82 MB, save 0.10 s, load 0.09 s; searches on it:
   median 5.4 ms, p95 12.8 ms. A second start loads that in a tenth of a second.
@@ -347,8 +375,9 @@ Everything is fast because it reads the NTFS master file table and the USN chang
   its folder being added, removed or renamed keeps its old size and date until the weekly full walk (Everything reads it all from
   the journal).
 - **Inside files (1.2)** is a word index, not Everything's content search: only the folders you pick, plain-text / code files
-  under the cap and documents (.docx / .xlsx / .pptx / .pdf since 1.4, .odt / .ods / .odp / .doc / .xls since 1.6; no zip contents), words of 2-48 letters / digits / _ (no phrases, no punctuation; `camelCase` and
-  `snake_case` stay one word - type their start), up to 100,000 files. It's refreshed every 30 minutes, not watched, so a file
+  under the cap and documents (.docx / .xlsx / .pptx / .pdf since 1.4, .odt / .ods / .odp / .doc / .xls since 1.6, .ppt / .rtf / .epub since 1.7; no zip contents), words of 2-48 letters / digits / _ (no punctuation; `camelCase` and
+  `snake_case` stay one word - type their start), up to 100,000 files. Exact words (1.7) are checked by reading the
+  files that have them all, so with very common words not every file is checked (the search bar says how many weren't). It's refreshed every 30 minutes, not watched, so a file
   you just saved may need "Update now". The first build of a big folder takes a while at background priority.
 - Folder sizes (1.5) add up what is indexed: excluded folders, unreadable folders and hard links counted twice are not the
   disk usage Explorer or Everything may show. Network shares are walked, not journaled: without change
@@ -365,9 +394,10 @@ Everything is fast because it reads the NTFS master file table and the USN chang
 ```powershell
 .\build.ps1          # HallowFind.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\FindTests.exe
-tests\FindTests.exe  # 533 checks, ~40 s (includes the 1.5 M entry timings - plain, 1.5 wildcard words and 1.6 regex - and the 1.0 -> 1.1 memory / path: measurements)
+tests\FindTests.exe  # 605 checks, ~40 s (includes the 1.5 M entry timings - plain, 1.5 wildcard words and 1.6 regex - and the 1.0 -> 1.1 memory / path: measurements)
 tests\FindTests.exe --bench-catchup [files]  # 1.6: times a catch-up on a made-up 200,000 file tree in the temp folder (deleted after)
-HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (39 per look)
+tests\FindTests.exe --bench-content [files]  # 1.7: times inside-files searches on a made-up 100,000 file index, and exact words on 20,000 made-up files (deleted after)
+HallowFind.exe --snap snaps                    # dark + light PNGs of every window from made-up data (41 per look)
 HallowFind.exe --in "<folder>" [text]          # the search bar scoped to one folder
 HallowFind.exe --time-walk C: <temp folder>    # developer timing: walks one drive read-only, writes numbers only, deletes its index copy
 ```

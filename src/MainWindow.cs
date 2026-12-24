@@ -61,7 +61,7 @@ namespace HallowFind
             for (int i = 0; i < Pages.Length; i++)
             {
                 var id = Pages[i];
-                var b = new ToggleButton { Content = PageNames[i].ToUpperInvariant(), Style = Ui.St("Tab"), Tag = id, ToolTip = PageNames[i] };
+                var b = new SwitchToggle { Content = PageNames[i].ToUpperInvariant(), Style = Ui.St("Tab"), Tag = id, ToolTip = PageNames[i] };
                 b.Click += (s, e) => { Page = id; Refresh(); };
                 nav.Children.Add(b);
             }
@@ -249,7 +249,7 @@ namespace HallowFind
         // ================================================================ 1.2: search inside files
         void ContentPage(StackPanel sp)
         {
-            H1("Inside files", "Find a file by the words in it: type content: and the words in the search bar. Only in the folders you pick - plain-text and code files, and Word, Excel, PowerPoint and PDF documents.", sp);
+            H1("Inside files", "Find a file by the words in it: type content: and the words in the search bar. Only in the folders you pick - plain-text and code files, and Word, Excel, PowerPoint, PDF, rich text and e-book files. \"Words in quotes\" are found next to each other, -word leaves files out, and filters like ext:pdf or dm:month work too.", sp);
             var s = c.S;
             var on = new StackPanel(); on.Children.Add(Ui.Label("SEARCH INSIDE FILES"));
             on.Children.Add(Ui.Switch("Search inside the text files in the folders below (content: in the search bar)", s.ContentOn, v => { c.SetContentOn(v); Refresh(); }));
@@ -280,7 +280,7 @@ namespace HallowFind
             cap.Children.Add(cb); fl.Children.Add(cap);
             fl.Children.Add(Ui.Small("Read: " + string.Join(" ", PreviewText.Exts.Where(x => x != ".env").OrderBy(x => x)) + ". Never .env files; never node_modules, .git, bin, obj and the like; bigger files are left out."));
             // 1.4: documents
-            fl.Children.Add(Ui.Small("Documents: .docx .xlsx .pptx (their text, sheets' cells, slides and notes) and .pdf (the text of ordinary PDFs - not scanned pages or password-protected files), up to " + DocText.SizeFactor + " times the size above since they're compressed. Read by Hallow Find itself: no macros run, nothing is opened in Office."));
+            fl.Children.Add(Ui.Small("Documents: .docx .xlsx .pptx, .odt .ods .odp, the older .doc .xls .ppt (their text, sheets' cells, slides and notes), .rtf, .epub and .pdf (the text of ordinary PDFs - not scanned pages or password-protected files), up to " + DocText.SizeFactor + " times the size above since they're compressed. Read by Hallow Find itself: no macros run, nothing is opened in Office."));
             sp.Children.Add(Ui.Card(fl));
             sp.Children.Add(Note("Built on this PC in Windows' background mode (lowest CPU and disk priority), and it waits while a game or a full-screen app runs; only files that changed are read again. The word index is kept in %LOCALAPPDATA%\\HallowFind\\content.bin, encrypted for your Windows account (DPAPI) - never synced or sent, never over the Hallow pipe. Turning this off deletes it.", "shield-halved", false));
         }
@@ -517,7 +517,8 @@ namespace HallowFind
                 new[] { "modified:>2025-01-01   dm:2024", "after a date; a year; a month (2025-03)" },
                 new[] { "regex:^img_\\d{4}   regex:\"a b\"", "a regular expression on the name (any case; quote it when it has spaces). Stopped after 2 s" },
                 new[] { "HallowFind.exe --in \"<folder>\"", "the search bar for just that folder (Hallow Files' \"Open in Hallow Find\"); Backspace searches everywhere" },
-                new[] { "content: invoice 2025", "1.2: inside the text files of the folders you picked (Inside files page) - every word, the last one may be the start of a word" } }));
+                new[] { "content: invoice 2025", "1.2: inside the text files of the folders you picked (Inside files page) - every word, the last one may be the start of a word" },
+                new[] { "content: \"total due\" -draft ext:pdf", "1.7: exactly these words in this order, without files that have \"draft\", only PDFs" } }));
             sp.Children.Add(table("EVERYTHING ELSE", new[] {
                 new[] { "= 2 * (3 + 4)^2", "a sum (Enter copies the answer); \"=\" only shows the calculator" },
                 new[] { "200 + 15%   15% of 80", "percentages" },

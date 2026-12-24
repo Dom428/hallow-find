@@ -215,7 +215,7 @@ namespace HallowFind
         public static Border Card(UIElement child) { return new Border { Background = Res("Panel"), CornerRadius = new CornerRadius(10), Padding = new Thickness(20, 16, 20, 18), Margin = new Thickness(0, 0, 0, 12), Child = child }; }
         public static CheckBox Switch(string text, bool on, Action<bool> changed)
         {
-            var c = new CheckBox { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, IsChecked = on, Style = St("Switch"), Margin = new Thickness(0, 6, 0, 4) };
+            var c = new SwitchBox { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, IsChecked = on, Style = St("Switch"), Margin = new Thickness(0, 6, 0, 4) };
             c.Click += (s, e) => { if (changed != null) changed(c.IsChecked == true); };
             return c;
         }

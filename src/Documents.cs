@@ -5,6 +5,8 @@
 // PDFs (pictures of text) and text drawn in Form XObjects aren't read; fonts with no ToUnicode map fall back to Windows-1252.
 // 1.6: OpenDocument (.odt / .ods / .odp: content.xml, the same XmlReader rules) and Word 97-2003 .doc / Excel 97-2003 .xls through a
 // compound file reader (Cfb) that checks every offset, chain and size; encrypted files and Word 6/95, Excel 5/95 are left alone.
+// 1.7: DocReaders.cs adds old PowerPoint (.ppt), the numbers in .xls cells, .rtf and .epub, and the limits every reader here keeps to: the
+// time one document may take, what a zip may inflate to (counted, not taken from its headers), and how deep things may nest.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -19,32 +21,39 @@ namespace HallowFind
 {
     public static class DocText
     {
-        public static readonly HashSet<string> Exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".xlsx", ".pptx", ".pdf", ".odt", ".ods", ".odp", ".doc", ".xls" };   // 1.6: OpenDocument, old Word / Excel
+        public static readonly HashSet<string> Exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".docx", ".xlsx", ".pptx", ".pdf", ".odt", ".ods", ".odp", ".doc", ".xls",   // 1.6: OpenDocument, old Word / Excel
+            ".ppt", ".rtf", ".epub" };   // 1.7
+        public const int Reader = 17;                             // 1.7: saved with the index - what an older version read worse (ReadBetter) is read again
+        public static bool ReadBetter(string path, int sinceReader) { return sinceReader < 17 && string.Equals(Path.GetExtension(path ?? ""), ".xls", StringComparison.OrdinalIgnoreCase); }   // 1.7: .xls numbers
+        public const int MaxMs = 60000;                           // the longest one document may take in the background (a search waits far less)
         public const int SizeFactor = 8;                         // documents are compressed: they may be this many times the text size cap
         public const int MaxChars = 2 * 1024 * 1024;              // the most text taken from one document
         const long MaxPart = 64L * 1024 * 1024;                   // the biggest XML part / inflated stream read (zip bombs stop here)
         public static bool IsDoc(string path) { var e = Path.GetExtension(path ?? ""); return e.Length > 0 && Exts.Contains(e); }
 
         // the document's text as lines (null = not readable: broken, encrypted, or not what its name says)
-        public static List<string> Lines(string path, long maxBytes)
+        public static List<string> Lines(string path, long maxBytes, int maxMs = MaxMs)
         {
             try
             {
                 var fi = new FileInfo(path); if (!fi.Exists || fi.Length > maxBytes) return null;
                 byte[] data; using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { data = new byte[fi.Length]; int n = 0; while (n < data.Length) { int got = f.Read(data, n, data.Length - n); if (got <= 0) break; n += got; } }
-                return FromBytes(Path.GetExtension(path), data);
+                return FromBytes(Path.GetExtension(path), data, maxMs);
             }
             catch { return null; }
         }
-        public static List<string> FromBytes(string ext, byte[] data)
+        public static List<string> FromBytes(string ext, byte[] data, int maxMs = MaxMs)
         {
             string text;
+            DocTime.Start(maxMs);
             try
             {
                 var e = ext.ToLowerInvariant();
-                text = e == ".pdf" ? Pdf.Text(data) : e == ".odt" || e == ".ods" || e == ".odp" ? OpenDocument(data) : e == ".doc" ? OldOffice.WordText(data) : e == ".xls" ? OldOffice.XlsText(data) : Office(e, data);
+                text = e == ".pdf" ? Pdf.Text(data) : e == ".odt" || e == ".ods" || e == ".odp" ? OpenDocument(data) : e == ".doc" ? OldOffice.WordText(data) : e == ".xls" ? OldOffice.XlsText(data) :
+                    e == ".ppt" ? OldPpt.Text(data) : e == ".rtf" ? Rtf.Text(data) : e == ".epub" ? Epub.Text(data) : Office(e, data);
             }
             catch { return null; }
+            finally { DocTime.Stop(); }
             if (text == null) return null;
             if (text.Length > MaxChars) text = text.Substring(0, MaxChars);
             return text.Split('\n').Select(l => Regex.Replace(l, "[ \t\r\f]+", " ").Trim()).Where(l => l.Length > 0).ToList();
@@ -53,6 +62,7 @@ namespace HallowFind
         // ---- Office Open XML: which parts hold the text, in reading order
         static string Office(string ext, byte[] data)
         {
+            var lim = new ZipLimits();
             using (var zip = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read))
             {
                 var names = zip.Entries.Select(e => e.FullName.Replace('\\', '/')).ToList();
@@ -73,30 +83,29 @@ namespace HallowFind
                 else if (ext == ".xlsx")
                 {
                     var sb = new StringBuilder();
-                    var ss = zip.GetEntry("xl/sharedStrings.xml"); if (ss != null) sb.Append(XmlText(ss, "si", "t", null));
+                    var ss = zip.GetEntry("xl/sharedStrings.xml"); if (ss != null) sb.Append(XmlText(ss, "si", "t", null, lim));
                     foreach (var n in names.Where(n => Regex.IsMatch(n, @"^xl/worksheets/sheet\d+\.xml$", RegexOptions.IgnoreCase)).OrderBy(num))
-                    { sb.Append('\n').Append(XmlText(zip.GetEntry(n), "row", "t", "v")); if (sb.Length > MaxChars) break; }
+                    { sb.Append('\n').Append(XmlText(zip.GetEntry(n), "row", "t", "v", lim)); if (sb.Length > MaxChars) break; }
                     return sb.ToString();
                 }
                 else return null;
                 var all = new StringBuilder();
-                foreach (var n in parts) { var e = zip.GetEntry(n); if (e == null) continue; all.Append(XmlText(e, para, text, null)).Append('\n'); if (all.Length > MaxChars) break; }
+                foreach (var n in parts) { var e = zip.GetEntry(n); if (e == null) continue; all.Append(XmlText(e, para, text, null, lim)).Append('\n'); if (all.Length > MaxChars) break; }
                 return parts.Count == 0 || zip.GetEntry(parts[0]) == null && ext == ".docx" ? null : all.ToString();
             }
         }
         // the text of every <textEl> (and <valueEl> of a cell that isn't a shared string), a new line after every <paraEl>; tabs and breaks
-        static string XmlText(ZipArchiveEntry e, string paraEl, string textEl, string valueEl)
+        static string XmlText(ZipArchiveEntry e, string paraEl, string textEl, string valueEl, ZipLimits lim)
         {
             if (e == null || e.Length > MaxPart) return "";
             var sb = new StringBuilder();
-            var xs = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreProcessingInstructions = true };
-            using (var s = e.Open())
-            using (var r = XmlReader.Create(s, xs))
+            using (var s = lim.Open(e))
+            using (var r = XmlReader.Create(s, ZipLimits.Xml()))
             {
                 bool sharedCell = false, moved = false;
                 while (moved || r.Read())
                 {
-                    moved = false;
+                    moved = false; ZipLimits.CheckDepth(r);
                     if (r.NodeType == XmlNodeType.Element)
                     {
                         var ln = r.LocalName;
@@ -125,20 +134,19 @@ namespace HallowFind
                 var e = zip.GetEntry("content.xml");
                 if (e == null || e.Length > MaxPart) return null;
                 var sb = new StringBuilder();
-                var xs = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreProcessingInstructions = true };
-                using (var s = e.Open())
-                using (var r = XmlReader.Create(s, xs))
+                using (var s = new ZipLimits().Open(e))
+                using (var r = XmlReader.Create(s, ZipLimits.Xml()))
                 {
                     bool inBody = false;
                     bool moved = false;
                     while (moved || r.Read())
                     {
-                        moved = false;
+                        moved = false; ZipLimits.CheckDepth(r);
                         if (r.NodeType == XmlNodeType.Element)
                         {
                             var ln = r.LocalName;
                             if (ln == "body") inBody = true;
-                            else if (ln == "tracked-changes" || ln == "notes-configuration") { if (!r.IsEmptyElement) { r.Skip(); moved = true; } continue; }
+                            else if (ln == "tracked-changes" || ln == "notes-configuration") { if (!r.IsEmptyElement) { ZipLimits.Skip(r); moved = !r.EOF; } continue; }
                             else if (ln == "s" || ln == "tab") sb.Append(' ');
                             else if (ln == "line-break") sb.Append('\n');
                         }
@@ -155,7 +163,7 @@ namespace HallowFind
     // ---- 1.6: old binary Word (.doc) and Excel (.xls) files - the Office 97-2003 formats. Both are "compound files" (a little FAT
     // file system inside one file, read by Cfb below). Only the text is read, and only in the plain cases: Word's main text through
     // its piece table (FIB -> CLX -> PlcPcd: each piece is 8-bit Windows-1252 or UTF-16), Excel's shared strings (SST + CONTINUE),
-    // labels and sheet names. Encrypted files, Word 6/95 and Excel 5/95 files, and anything that doesn't add up are skipped (null)
+    // labels and sheet names (1.7: and the numbers, dates and formula results, row by row - XlsCells). Encrypted files, Word 6/95 and Excel 5/95 files, and anything that doesn't add up are skipped (null)
     // rather than guessed at; every offset and length is checked against the data first. Macros and embedded objects are never read.
     public static class OldOffice
     {
@@ -230,14 +238,34 @@ namespace HallowFind
             var cf = Cfb.Open(data); if (cf == null) return null;
             var wb = cf.Stream("Workbook"); if (wb == null) return null;   // ("Book" = Excel 5/95: not read)
             var sb = new StringBuilder(); int pos = 0; bool first = true;
-            while (pos + 4 <= wb.Length && sb.Length < DocText.MaxChars)
+            var cells = new XlsCells(); var charts = new Stack<bool>(); bool chart = false; int textRow = -1;   // textRow: a formula whose text comes in the next STRING record
+            while (pos + 4 <= wb.Length && sb.Length < DocText.MaxChars && cells.Length < DocText.MaxChars)
             {
+                DocTime.Check();
                 int type = U16(wb, pos), len = U16(wb, pos + 2), body = pos + 4;
                 if (body + len > wb.Length) break;
                 if (first) { if (type != 0x0809 || len < 4 || U16(wb, body) != 0x0600) return null; first = false; }   // BOF, BIFF8
                 if (type == 0x002F) return null;                   // FILEPASS: encrypted
                 if (type == 0x0085 && len > 8) { int at = body + 6; string name; if (ShortString(wb, ref at, body + len, out name)) sb.Append(name).Append('\n'); }   // BOUNDSHEET: a sheet's name
-                else if (type == 0x0204 && len > 8) { int at = body + 6; string v; if (LongString(wb, ref at, body + len, out v)) sb.Append(v).Append('\n'); }   // LABEL
+                else if (type == 0x0204 && len > 8) { int at = body + 6; string v; if (LongString(wb, ref at, body + len, out v)) cells.Text(U16(wb, body), v); }   // LABEL
+                // 1.7: the cells, with the formats their numbers are shown in (a chart's own copy of its numbers is left out)
+                else if (type == 0x0809) { charts.Push(chart); chart = len >= 4 && U16(wb, body + 2) == 0x0020; if (!chart) cells.NewSheet(); }   // BOF
+                else if (type == 0x000A) { if (charts.Count > 0) chart = charts.Pop(); }                                   // EOF
+                else if (type == 0x0022 && len >= 2) cells.Date1904(U16(wb, body) == 1);                                    // DATEMODE
+                else if (type == 0x00E0 && len >= 4) cells.Xf(U16(wb, body + 2));                                          // XF: which number format
+                else if (type == 0x041E && len >= 5) { int at = body + 2; string v; if (LongString(wb, ref at, body + len, out v)) cells.Format(U16(wb, body), v); }   // FORMAT
+                else if (chart) { }
+                else if (type == 0x00FD && len >= 10) cells.Shared(U16(wb, body), I32(wb, body + 6));                       // LABELSST: a shared string
+                else if (type == 0x0203 && len >= 14) cells.Number(U16(wb, body), U16(wb, body + 4), BitConverter.ToDouble(wb, body + 6));   // NUMBER
+                else if (type == 0x027E && len >= 10) cells.Number(U16(wb, body), U16(wb, body + 4), XlsCells.Rk(I32(wb, body + 6)));       // RK
+                else if (type == 0x00BD) { for (int at = body + 4; at + 6 <= body + len - 2; at += 6) cells.Number(U16(wb, body), U16(wb, at), XlsCells.Rk(I32(wb, at + 2))); }   // MULRK: several in a row
+                else if (type == 0x0006 && len >= 14)                                                                      // FORMULA: its saved result
+                {
+                    textRow = -1;
+                    if (U16(wb, body + 12) != 0xFFFF) cells.Number(U16(wb, body), U16(wb, body + 4), BitConverter.ToDouble(wb, body + 6));
+                    else if (wb[body + 6] == 0) textRow = U16(wb, body);
+                }
+                else if (type == 0x0207 && textRow >= 0) { int at = body; string v; if (LongString(wb, ref at, body + len, out v)) cells.Text(textRow, v); textRow = -1; }   // STRING
                 else if (type == 0x00FC)
                 {
                     // SST: the shared strings - the record and the CONTINUE records after it are one run of bytes, except that a string
@@ -245,12 +273,12 @@ namespace HallowFind
                     var segs = new List<KeyValuePair<int, int>> { new KeyValuePair<int, int>(body, len) };
                     int q = body + len;
                     while (q + 4 <= wb.Length && U16(wb, q) == 0x003C) { int l2 = U16(wb, q + 2); if (q + 4 + l2 > wb.Length) break; segs.Add(new KeyValuePair<int, int>(q + 4, l2)); q += 4 + l2; }
-                    Sst(wb, segs, sb);
+                    Sst(wb, segs, cells.Strings);
                     pos = q; continue;
                 }
                 pos = body + len;
             }
-            return sb.ToString();
+            return sb.Append(cells.All()).ToString();
         }
         // ShortXLUnicodeString: 1-byte length, flags, characters
         static bool ShortString(byte[] b, ref int at, int end, out string s)
@@ -269,7 +297,7 @@ namespace HallowFind
             s = (fl & 1) != 0 ? Encoding.Unicode.GetString(b, at, bytes) : Win1252.GetString(b, at, bytes); at += bytes; return true;
         }
         // reads the SST's strings (XLUnicodeRichExtendedString) across its records
-        static void Sst(byte[] b, List<KeyValuePair<int, int>> segs, StringBuilder sb)
+        static void Sst(byte[] b, List<KeyValuePair<int, int>> segs, List<string> to)
         {
             int seg = 0, at = segs[0].Key, segEnd = segs[0].Key + segs[0].Value;
             Func<bool> nextSeg = () => { seg++; if (seg >= segs.Count) return false; at = segs[seg].Key; segEnd = at + segs[seg].Value; return true; };
@@ -277,7 +305,7 @@ namespace HallowFind
             Func<int, bool> skip = n => { while (n > 0) { int k = Math.Min(n, segEnd - at); at += k; n -= k; if (n > 0 && !nextSeg()) return false; } return true; };
             Func<int, int> rd = n => { int v = 0; for (int k = 0; k < n; k++) { if (at >= segEnd && !nextSeg()) return -1; v |= b[at++] << (8 * k); } return v; };
             if (rd(4) < 0) return; int unique = rd(4); if (unique < 0) return;
-            for (int i = 0; i < unique && sb.Length < DocText.MaxChars; i++)
+            for (int i = 0, total = 0; i < unique && total < DocText.MaxChars; i++)
             {
                 int cch = rd(2), fl = rd(1); if (cch < 0 || fl < 0) return;
                 int runs = 0, ext = 0;
@@ -291,7 +319,7 @@ namespace HallowFind
                     if (wide) { int k = Math.Min(left, (segEnd - at) / 2); if (k <= 0) return; chars.Append(Encoding.Unicode.GetString(b, at, 2 * k)); at += 2 * k; }
                     else { int k = Math.Min(left, segEnd - at); chars.Append(Win1252.GetString(b, at, k)); at += k; }
                 }
-                sb.Append(chars).Append('\n');
+                to.Add(chars.ToString()); total += cch + 1;
                 if (!skip(4 * runs) || ext < 0 || !skip(ext)) return;
             }
         }
@@ -421,7 +449,7 @@ namespace HallowFind
             if (data.Length < 8 || Encoding.ASCII.GetString(data, 0, Math.Min(1024, data.Length)).IndexOf("%PDF-", StringComparison.Ordinal) < 0) return null;
             var objs = Objects(data);
             if (objs.Values.OfType<Dictionary<string, object>>().Any(d => d.ContainsKey("Encrypt")) || objs.Values.OfType<Stream>().Any(s => s.Dict.ContainsKey("Encrypt"))) return null;   // encrypted: not read
-            if (Regex.IsMatch(Win1252.GetString(data), @"trailer\s*<<[^>]*/Encrypt", RegexOptions.Singleline)) return null;
+            if (Regex.IsMatch(Win1252.GetString(data), @"trailer\s*<<[^>]*/Encrypt", RegexOptions.Singleline, TimeSpan.FromSeconds(5))) return null;
             var sb = new StringBuilder();
             // the pages in order: from the catalog's page tree (resources inherited), or every Page object if there's no tree
             var pages = new List<Tuple<Dictionary<string, object>, Dictionary<string, object>>>();
@@ -435,7 +463,7 @@ namespace HallowFind
                 var contents = Deref(objs, Get(pg.Item1, "Contents"));
                 var list = contents is List<object> ? ((List<object>)contents).Select(x => Deref(objs, x)).ToList() : new List<object> { contents };
                 var all = new List<byte>();
-                foreach (var cs in list.OfType<Stream>()) { var b = Decode(cs); if (b != null) { all.AddRange(b); all.Add((byte)'\n'); } }
+                foreach (var cs in list.OfType<Stream>()) { var b = Decode(cs); if (b != null) { if (all.Count + (long)b.Length > MaxInflate) break; all.AddRange(b); all.Add((byte)'\n'); } }
                 if (all.Count > 0) ShowText(all.ToArray(), fonts, sb);
                 sb.Append('\n');
                 if (sb.Length > DocText.MaxChars) break;
@@ -473,7 +501,7 @@ namespace HallowFind
         {
             var objs = new Dictionary<int, object>();
             var s = Win1252.GetString(data);
-            foreach (Match m in Regex.Matches(s, @"(?<![\d])(\d{1,8})\s+(\d{1,5})\s+obj\b"))
+            foreach (Match m in Regex.Matches(s, @"(?<![\d])(\d{1,8})\s+(\d{1,5})\s+obj\b", RegexOptions.None, TimeSpan.FromSeconds(10)))
             {
                 try
                 {
@@ -483,6 +511,7 @@ namespace HallowFind
                     if (d != null && lx.PeekKeyword("stream")) v = new Stream { Dict = d, Raw = lx.StreamData(d, s) };
                     objs[int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)] = v;
                 }
+                catch (TimeoutException) { throw; }
                 catch { }
             }
             foreach (var st in objs.Values.OfType<Stream>().Where(x => IsName(x.Dict, "Type", "ObjStm")).ToList())
@@ -495,6 +524,7 @@ namespace HallowFind
                     for (int i = 0; i < n && i < 100000; i++) { var a = lx.Value(); var o = lx.Value(); heads.Add(new[] { (int)Num(a), (int)Num(o) }); }
                     foreach (var h in heads) if (!objs.ContainsKey(h[0])) objs[h[0]] = new Lexer(b, first + h[1]).Value();
                 }
+                catch (TimeoutException) { throw; }
                 catch { }
             }
             return objs;
@@ -527,9 +557,10 @@ namespace HallowFind
                 using (var ds = new DeflateStream(new MemoryStream(z, start, z.Length - start), CompressionMode.Decompress))
                 {
                     var buf = new byte[65536]; int n;
-                    while ((n = ds.Read(buf, 0, buf.Length)) > 0) { outp.Write(buf, 0, n); if (outp.Length > MaxInflate) break; }
+                    while ((n = ds.Read(buf, 0, buf.Length)) > 0) { DocTime.Check(); outp.Write(buf, 0, n); if (outp.Length > MaxInflate) break; }
                 }
             }
+            catch (TimeoutException) { throw; }
             catch { if (outp.Length == 0) return null; }   // a damaged end: keep what came out
             return outp.ToArray();
         }
@@ -552,8 +583,9 @@ namespace HallowFind
                         for (int i = 0; i + 1 < stack.Count; i += 2) { var src = stack[i] as byte[]; var dst = stack[i + 1] as byte[]; if (src != null && dst != null) map[Code(src)] = Utf16(dst); }
                         mode = null; break;
                     case "endbfrange":
-                        for (int i = 0; i + 2 < stack.Count; i += 3)
+                        for (int i = 0; i + 2 < stack.Count && map.Count < 200000; i += 3)
                         {
+                            DocTime.Check();
                             var lo = stack[i] as byte[]; var hi = stack[i + 1] as byte[]; if (lo == null || hi == null) continue;
                             int a = Code(lo), z = Code(hi); if (z < a || z - a > 65535) continue;
                             if (stack[i + 2] is List<object>) { var arr = (List<object>)stack[i + 2]; for (int k = 0; k <= z - a && k < arr.Count; k++) { var d = arr[k] as byte[]; if (d != null) map[a + k] = Utf16(d); } }
@@ -621,7 +653,8 @@ namespace HallowFind
         // ---- the lexer: numbers, names, strings, hex strings, arrays, dictionaries, references, keywords
         public class Lexer
         {
-            readonly byte[] b; int p; public bool ContentMode;
+            readonly byte[] b; int p, depth; public bool ContentMode;
+            const int MaxDepth = 64;   // 1.7: arrays inside arrays inside arrays ... would use up the stack (and take the app with it)
             public Lexer(byte[] data, int pos) { b = data; p = pos; }
             static bool Ws(byte c) { return c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32; }
             static bool Delim(byte c) { return c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%'; }
@@ -668,7 +701,7 @@ namespace HallowFind
             }
             public object Token()
             {
-                Skip(); if (p >= b.Length) return null;
+                DocTime.Check(); Skip(); if (p >= b.Length) return null;
                 byte c = b[p];
                 if (c == '/') { p++; var sb = new StringBuilder(); while (p < b.Length && !Ws(b[p]) && !Delim(b[p])) { if (b[p] == '#' && p + 2 < b.Length) { int h; if (int.TryParse(Encoding.ASCII.GetString(b, p + 1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out h)) { sb.Append((char)h); p += 3; continue; } } sb.Append((char)b[p]); p++; } return new Name(sb.ToString()); }
                 if (c == '(') return Literal();
@@ -676,7 +709,7 @@ namespace HallowFind
                 {
                     if (p + 1 < b.Length && b[p + 1] == '<')
                     {
-                        p += 2; var d = new Dictionary<string, object>();
+                        p += 2; var d = new Dictionary<string, object>(); if (++depth > MaxDepth) throw new InvalidDataException("nested too deep");
                         while (true)
                         {
                             Skip(); if (p >= b.Length) break;
@@ -684,6 +717,7 @@ namespace HallowFind
                             var k = Token() as Name; if (k == null) { if (p >= b.Length) break; continue; }
                             var v = ContentMode ? Token() : Value(); d[k.N] = v;
                         }
+                        depth--;
                         return d;
                     }
                     p++; var hex = new List<byte>(); int hi = -1;
@@ -692,8 +726,9 @@ namespace HallowFind
                 }
                 if (c == '[')
                 {
-                    p++; var l = new List<object>();
+                    p++; var l = new List<object>(); if (++depth > MaxDepth) throw new InvalidDataException("nested too deep");
                     while (true) { Skip(); if (p >= b.Length) break; if (b[p] == ']') { p++; break; } var v = ContentMode ? Token() : Value(); if (v == null) break; l.Add(v); if (l.Count > 1000000) break; }
+                    depth--;
                     return l;
                 }
                 if (c == ']' || c == '>' || c == ')' || c == '{' || c == '}') { p++; return new Op { K = ((char)c).ToString() }; }

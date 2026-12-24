@@ -29,6 +29,8 @@ namespace HallowFind
                 Snap.Save(p, Path.Combine(dir, "popup-save-" + look + ".png"), p.Width, 0); p.CancelSave();
                 shot("receipts", "saved-typed");
                 shot("content: quarterly revenue", "content-docs");
+                shot("content: \"quarterly revenue\" -draft", "content-exact");   // 1.7: exact words, a word left out, .ppt / .xls / .epub / .rtf
+                shot("content: \"rent paid\" ext:xls;ppt", "content-exact-filter");
                 p.Text = ""; p.Run(); p.HoverRow(3); Snap.Save(p, Path.Combine(dir, "popup-saved-hover-" + look + ".png"), p.Width, 0); p.HoverRow(-1);
                 // 1.2: inside files, and a pinned result on top of a search
                 shot("content: invoice total", "content");
@@ -152,16 +154,21 @@ namespace HallowFind
             c.History.Data.Pins.Add(new Pin { Kind = "app", Title = "Visual Studio Code", AppId = "app:visual studio code", Added = now - 3000 });
             c.S.ContentOn = true; c.S.ContentFolders.Add(@"C:\Users\Alex\Documents"); c.S.ContentFolders.Add(@"C:\Users\Alex\Projects");
             var ci = new ContentIndex { BuiltUtc = When.ToUniversalTime().AddMinutes(-12), Folders = c.S.ContentFolders.ToList() };
-            Action<string, string, long> cf = (path, text, ago) => ci.Files.Add(new ContentFile { Path = path, Size = text.Length, MTicks = When.ToUniversalTime().AddMinutes(-ago).Ticks, Words = ContentIndex.Tokenize(text).Select(ci.Id).ToArray() });
-            cf(@"C:\Users\Alex\Documents\Notes\freelance.md", "Invoice total for October: 2,450 EUR - send the invoice to the client by Friday", 300);
-            cf(@"C:\Users\Alex\Projects\back-end\billing.cs", "decimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(l => l.Total); }  // invoice total with tax", 1200);
-            cf(@"C:\Users\Alex\Documents\Notes\todo.txt", "renew the domain; check the invoice total from the hosting company", 4000);
+            var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // 1.7: what the made-up files say (nothing is read)
+            Action<string, string, long> cf = (path, text, ago) => { texts[path] = text; ci.Files.Add(new ContentFile { Path = path, Size = text.Length, MTicks = When.ToUniversalTime().AddMinutes(-ago).Ticks, Words = ContentIndex.Tokenize(text).Select(ci.Id).ToArray() }); };
+            cf(@"C:\Users\Alex\Documents\Notes\freelance.md", "# Freelance\n\nInvoice total for October: 2,450 EUR - send the invoice to the client by Friday", 300);
+            cf(@"C:\Users\Alex\Projects\back-end\billing.cs", "// billing\ndecimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(l => l.Total); }  // invoice total with tax", 1200);
+            cf(@"C:\Users\Alex\Documents\Notes\todo.txt", "renew the domain\ncheck the invoice total from the hosting company", 4000);
             cf(@"C:\Users\Alex\Projects\website\src\app.js", "const total = items.reduce((a, b) => a + b.price, 0);", 60);
             // 1.4: documents in the made-up inside-files index (nothing is read - their "text" is right here)
             cf(@"C:\Users\Alex\Documents\Work\Quarterly report.docx", "Quarterly report - revenue grew 12% this quarter; the invoice total for the year", 900);
-            cf(@"C:\Users\Alex\Documents\Work\Revenue 2026.xlsx", "Month Revenue Costs January 4200 1800 quarterly total", 2500);
+            cf(@"C:\Users\Alex\Documents\Work\Revenue 2026.xlsx", "Month Revenue Costs\nJanuary 4200 1800 quarterly total", 2500);
             cf(@"C:\Users\Alex\Documents\Invoices\invoice-1041.pdf", "Invoice 1041 - website work - total 2,450 EUR - quarterly revenue share", 300);
-            cf(@"C:\Users\Alex\Documents\Work\Kick-off.pptx", "Kick-off - goals for the quarterly revenue review", 6000);
+            cf(@"C:\Users\Alex\Documents\Work\Kick-off.pptx", "Kick-off\nAgenda\ngoals for the quarterly revenue review", 6000);
+            cf(@"C:\Users\Alex\Documents\Work\Revenue plan (draft).docx", "Draft - quarterly revenue plan", 100);
+            cf(@"C:\Users\Alex\Documents\Archive\Review 2003.ppt", "Year in review\nThe quarterly revenue was up in every region, and the new shop opened in May", 7000);
+            cf(@"C:\Users\Alex\Documents\Archive\Household 2004.xls", "Household\nDate What Amount\n2004-03-01 Rent paid 640.00\n2004-03-04 Phone 31.90", 8000);
+            cf(@"C:\Users\Alex\Documents\Books\Small business basics.epub", "Small business basics\nChapter 4\nWrite down the quarterly revenue before anything else.", 7500);
             // 1.4: made-up saved and recent searches
             c.History.Data.Saved.Add(new SavedSearch { Name = "This month's invoices", Query = "ext:pdf invoice dm:month", Pinned = true, Added = now - 9000 });
             c.History.Data.Saved.Add(new SavedSearch { Name = "Big videos", Query = "ext:mp4;mkv;mov size:>1gb", Added = now - 8000, Used = now - 600 });
@@ -170,8 +177,7 @@ namespace HallowFind
             c.S.RememberSearches = true;
             c.History.NoteSearch("in:projects todo", null, now - 400); c.History.NoteSearch("budget 2026", null, now - 120); c.History.NoteSearch("server.cs", null, now - 30);
             ci.Seal(); c.Content.Live = ci; c.Content.State = "ready";
-            var snips = new Dictionary<string, string> { { "Quarterly report.docx", "line 1:  Quarterly report - revenue grew 12% this quarter; the invoice…" }, { "Revenue 2026.xlsx", "line 2:  January 4200 1800 quarterly total" }, { "invoice-1041.pdf", "line 1:  Invoice 1041 - website work - total 2,450 EUR - quarterly revenue…" }, { "Kick-off.pptx", "line 3:  goals for the quarterly revenue review" },{ "freelance.md", "line 3:  Invoice total for October: 2,450 EUR - send the invoice to the…" }, { "billing.cs", "line 41:  decimal InvoiceTotal(Invoice invoice) { return invoice.Lines.Sum(…" }, { "todo.txt", "line 2:  check the invoice total from the hosting company" } };
-            c.Searcher.Snippet = (p, w, max) => { string s; return snips.TryGetValue(Path.GetFileName(p), out s) ? s : null; };
+            c.Searcher.Texts.Fake = path => { string s; return texts.TryGetValue(path, out s) ? s : null; };
             return c;
         }
     }

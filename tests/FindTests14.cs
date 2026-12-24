@@ -66,7 +66,7 @@ namespace HallowFind.Tests
             var dtd = DocText.FromBytes(".docx", Zip("word/document.xml", "<!DOCTYPE x [<!ENTITY e SYSTEM \"file:///c:/windows/win.ini\">]><w:document " + W + "><w:body><w:p><w:r><w:t>&e;</w:t></w:r></w:p></w:body></w:document>"));
             Ok(dtd == null || !string.Join(" ", dtd).Contains("fonts"), "documents: DTDs / external entities are refused (nothing outside the file is read)");
             Ok(Updater.Pretty(new Version(1, 4)) == "1.4" && Updater.Pretty(new Version(1, 4, 1)) == "1.4.1" && Updater.Pretty(new Version(1, 4, 0)) == "1.4" && Updater.Pretty(new Version(1, 4, 0, 0)) == "1.4", "update text: v1.4, v1.4.1 for a patch release, v1.4 for 1.4.0");
-            Ok(DocText.IsDoc(@"C:\a\b.DOCX") && DocText.IsDoc("x.pdf") && DocText.IsDoc("x.doc") && !DocText.IsDoc("x.ppt") && !DocText.IsDoc("x.txt"), "documents: .docx .xlsx .pptx .pdf (1.6: and .odt .ods .odp .doc .xls; not .ppt)");
+            Ok(DocText.IsDoc(@"C:\a\b.DOCX") && DocText.IsDoc("x.pdf") && DocText.IsDoc("x.doc") && !DocText.IsDoc("x.pub") && !DocText.IsDoc("x.txt"), "documents: .docx .xlsx .pptx .pdf (1.6: and .odt .ods .odp .doc .xls; 1.7: and .ppt .rtf .epub)");
             Ok(ContentIndexer.Wanted(@"C:\a\r.docx", 5000, 1024) && !ContentIndexer.Wanted(@"C:\a\r.docx", 1024 * DocText.SizeFactor + 1, 1024) && !ContentIndexer.Wanted(@"C:\a\r.txt", 5000, 1024), "inside files: documents may be " + DocText.SizeFactor + "x the size cap (they're compressed); text files keep the cap");
         }
 

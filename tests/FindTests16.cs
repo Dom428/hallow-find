@@ -245,7 +245,7 @@ namespace HallowFind.Tests
             Ok(DocText.FromBytes(".odt", Zip("mimetype", "x", "styles.xml", "<a/>")) == null && DocText.FromBytes(".odt", Encoding.ASCII.GetBytes("not a zip")) == null, "1.6 documents: an .odt without content.xml, or not a zip at all: skipped");
             var dtd = Zip("content.xml", "<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e SYSTEM \"file:///c:/windows/win.ini\">]><office:document-content " + ODF + "><office:body><text:p>&e;</text:p></office:body></office:document-content>");
             Ok(DocText.FromBytes(".odt", dtd) == null, "1.6 documents: an .odt with a DTD / external entity is refused (nothing outside the file is read)");
-            Ok(DocText.IsDoc("a.ODT") && DocText.IsDoc("b.ods") && DocText.IsDoc("c.odp") && DocText.IsDoc("d.doc") && DocText.IsDoc("e.xls") && !DocText.IsDoc("f.ppt"), "1.6 documents: .odt .ods .odp .doc .xls are documents now (.ppt isn't read)");
+            Ok(DocText.IsDoc("a.ODT") && DocText.IsDoc("b.ods") && DocText.IsDoc("c.odp") && DocText.IsDoc("d.doc") && DocText.IsDoc("e.xls") && !DocText.IsDoc("f.pub"), "1.6 documents: .odt .ods .odp .doc .xls are documents now");
         }
 
         // ================================================================ compound files, written here byte by byte

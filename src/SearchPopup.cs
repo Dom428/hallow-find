@@ -147,7 +147,7 @@ namespace HallowFind
             foreach (var f in Filters)
             {
                 var def = f;
-                var t = new ToggleButton { Content = def[0], Style = Ui.St("Pill"), Margin = new Thickness(0, 0, 4, 0), Tag = def[1], ToolTip = def[1] };
+                var t = new SwitchToggle { Content = def[0], Style = Ui.St("Pill"), Margin = new Thickness(0, 0, 4, 0), Tag = def[1], ToolTip = def[1] };
                 t.Click += (s, e) => { ToggleFilter(def); box.Focus(); };
                 pills.Children.Add(t);
             }
@@ -437,11 +437,12 @@ namespace HallowFind
         public void HideNow()
         {
             if (hiding || !IsVisible) return; hiding = true; tick.Stop(); HiddenAt = DateTime.UtcNow;
-            Hide();
+            Hide(); if (Hidden != null) Hidden();
             saveBar.Visibility = Visibility.Collapsed; saveQuery = null;   // 1.4: an unfinished save is dropped
             renameBar.Visibility = Visibility.Collapsed; renaming = null; marked.Clear(); anchor = -1;   // 1.6: so is an unfinished rename, and the picked rows
             if (scope != null) { scope = null; FillScopeChip(); }   // the next Alt+Space searches everywhere again
         }
+        public Action Hidden;   // 1.7: the texts of the files looked at are forgotten
         public bool Showing { get { return IsVisible && !hiding; } }
         public DateTime HiddenAt = DateTime.MinValue;
         public string Text { get { return box.Text; } set { box.Text = value ?? ""; box.CaretIndex = box.Text.Length; } }
@@ -456,8 +457,39 @@ namespace HallowFind
             {
                 if (my != seq) return;   // newer text already waiting
                 SearchResults r; try { r = Search(text, sc); } catch { return; }
-                Dispatcher.BeginInvoke(new Action(() => { if (my == seq) Apply(r); }));
+                Dispatcher.BeginInvoke(new Action(() => { if (my == seq) { Apply(r); GoOn(r, sc, my); } }));
             });
+        }
+        // 1.7: exact words inside files: while there are files left to check, the same search goes on in the background (it remembers what
+        // it checked) - until it's done, the text changes or the bar closes. The list is only drawn again when it has more to show.
+        void GoOn(SearchResults r, string sc, int my)
+        {
+            if (!r.More || !IsVisible) return;
+            var text = r.Text;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (my != seq) return;
+                SearchResults next; try { next = Search(text, sc); } catch { return; }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (my != seq || !IsVisible) return;
+                    if (next.Items.Count == items.Count && next.More) ShowNotes(next);
+                    else
+                    {
+                        var at = sel > 0 && sel < items.Count ? items[sel].Path : null; Apply(next);   // the row you moved to stays picked
+                        int k = at == null ? -1 : items.FindIndex(x => x.Path == at); if (k > 0) Select(k);
+                    }
+                    GoOn(next, sc, my);
+                }));
+            });
+        }
+        void ShowNotes(SearchResults r)
+        {
+            var notes = new List<string>();
+            if (r.Problems.Count > 0) notes.Add("Not understood: " + string.Join("; ", r.Problems));
+            notes.AddRange(r.Notes);
+            problems.Text = string.Join("   ", notes);
+            problems.Visibility = notes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         public void Apply(SearchResults r)
         {
@@ -479,14 +511,10 @@ namespace HallowFind
                 var row = Row(it, i); rows.Add(row); list.Children.Add(row);
             }
             if (items.Count == 0 && r.Mode != "empty")
-                list.Children.Add(new TextBlock { Text = r.ScopeMissing ? "This folder isn't in the index (a drive that isn't indexed, or a folder left out) - search everywhere with Backspace." : r.Mode == "calc" ? "Not a sum Hallow Find understands." : "Nothing found.",
+                list.Children.Add(new TextBlock { Text = r.ScopeMissing ? "This folder isn't in the index (a drive that isn't indexed, or a folder left out) - search everywhere with Backspace." : r.Mode == "calc" ? "Not a sum Hallow Find understands." : r.More ? "Nothing yet." : "Nothing found.",
                     Foreground = Ui.Res("Muted"), Margin = new Thickness(12, 14, 12, 16), FontSize = 13, TextWrapping = TextWrapping.Wrap });
             if (r.Mode == "empty" && items.Count < 6) Tips();
-            var notes = new List<string>();
-            if (r.Problems.Count > 0) notes.Add("Not understood: " + string.Join("; ", r.Problems));
-            notes.AddRange(r.Notes);
-            problems.Text = string.Join("   ", notes);
-            problems.Visibility = notes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ShowNotes(r);
             Select(sel);
             sv.ScrollToTop();
             SyncPills();
@@ -536,7 +564,7 @@ namespace HallowFind
                 new[] { "calculator", "15% of 80   10 km to mi", "sums and units - Enter copies the answer" },
                 new[] { "globe", "g weather   ddg news", "the web, in your default browser" },
                 new[] { "layer-group", "> night mode", "commands from the running Hallow apps" },
-                new[] { "file-lines", "content: invoice 2025", "inside text files and documents (Settings > Inside files)" } };
+                new[] { "file-lines", "content: \"total due\" 2025", "inside text files and documents (Settings > Inside files)" } };
             foreach (var t in tips)
             {
                 var g = new Grid { Margin = new Thickness(10, 3, 10, 3) };
@@ -570,7 +598,12 @@ namespace HallowFind
             var title = new TextBlock { FontSize = 13.5, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Ui.Res("Text") };
             Highlight(title, it.Title, it.Highlight);
             texts.Children.Add(title);
-            if (!string.IsNullOrEmpty(it.Sub)) texts.Children.Add(new TextBlock { Text = it.Sub, FontSize = 11.5, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
+            if (!string.IsNullOrEmpty(it.Sub))
+            {
+                var sub = new TextBlock { FontSize = 11.5, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) };
+                if (it.SubMarks == null || it.SubMarks.Count == 0) sub.Text = it.Sub; else MarkRuns(sub, it.Sub, it.SubMarks);
+                texts.Children.Add(sub);
+            }
             g.Children.Add(texts);
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
             var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden, Tag = "acts" };
@@ -648,6 +681,17 @@ namespace HallowFind
                 Child = new TextBlock { Text = key, FontSize = 10.5, Foreground = Ui.Res("Muted") } });
             sp.Children.Add(new TextBlock { Text = what, FontSize = 11, Foreground = Ui.Res("Muted"), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
             return sp;
+        }
+        // 1.7: the found words in a file's line: semibold and in the text colour, the rest stays quiet
+        static void MarkRuns(TextBlock tb, string text, List<int[]> marks)
+        {
+            int i = 0;
+            foreach (var m in marks)
+            {
+                if (m[0] > i) tb.Inlines.Add(new Run(text.Substring(i, m[0] - i)));
+                tb.Inlines.Add(new Run(text.Substring(m[0], m[1])) { FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Text") }); i = m[0] + m[1];
+            }
+            if (i < text.Length) tb.Inlines.Add(new Run(text.Substring(i)));
         }
         // the words you typed in semibold (1.3: in the text colour - the accent stays for the one main action)
         static void Highlight(TextBlock tb, string text, List<string> words)
