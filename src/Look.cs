@@ -19,7 +19,7 @@ namespace HallowFind
     {
         public const string Follow = "follow", Light = "light", Dark = "dark";
         // the light palette (spec); dark = each app's own Theme.xaml values, unchanged
-        public const string LBg = "#F6F4FA", LPanel = "#FFFFFF", LPanel2 = "#EEEAF5", LBorder = "#DAD3E6", LText = "#1E1A26", LMuted = "#6B6478", LLilac = "#7A5CC0",
+        public const string LBg = "#F5F6F8", LPanel = "#FFFFFF", LPanel2 = "#EBEDF1", LBorder = "#D9DDE3", LText = "#16181C", LMuted = "#5F6570", LLilac = "#7A5CC0",
             LGreen = "#1E8E4F", LAmber = "#A66A00", LRed = "#C2333F",
             LGreenText = "#1B7A44", LAmberText = "#8F5B00";   // v1.15: status as small text (the icon values are just under 4.5:1)
 
@@ -100,7 +100,7 @@ namespace HallowFind
         public static string AccentFill(string accent) { return Contrast(accent, FillText(accent)) >= 4.5 ? accent.ToUpperInvariant() : Darken(accent, 4.5, "#FFFFFF"); }
         // the fill a bit darker for hover (x 0.9 per channel)
         public static string FillHover(string fill) { var c = C(fill); Func<byte, byte> k = v => (byte)Math.Round(v * 0.9); return H(Color.FromRgb(k(c.R), k(c.G), k(c.B))); }
-        // the accent for TEXT and thin lines on light backgrounds: darkened until it reaches 4.5:1 on #EEEAF5 (the darkest light
+        // the accent for TEXT and thin lines on light backgrounds: darkened until it reaches 4.5:1 on #EBEDF1 (the darkest light
         // surface, so it also reads on the background and on white). Unchanged when it already does.
         public static string TextAccent(string hex) { return Darken(hex, 4.5, LPanel2); }
         static void ToHsl(Color c, out double h, out double s, out double l)

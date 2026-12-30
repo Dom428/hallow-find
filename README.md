@@ -5,6 +5,11 @@ search, Windows settings pages and Hallow commands, from one search bar on **Alt
 no service, and the index never leaves this PC. Part of the Hallow family (tray or Hallow Hub's one icon, the family pipe,
 `status.json`, `theme.json` light / dark + accent, crash reports on this PC, updates from GitHub that ask first).
 
+## What's new in 1.8
+
+- **A new look**: neutral black or clean white instead of the purple tint, rounder corners, and the pages of the window as icons in a
+  slim bar on the left (hover for the name) with Settings at the bottom. The search bar works as before.
+
 ## What's new in 1.7
 
 - **Exact words inside files**: `content: "total due"` finds only files with those words **next to each other, in that order** (any

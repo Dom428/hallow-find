@@ -19,10 +19,11 @@ namespace HallowFind
         readonly Controller c;
         public string Page = "index";
         static readonly string[] Pages = { "index", "content", "saved", "settings", "tips" };
+        static readonly string[] PageIcons = { "hard-drive", "file-lines", "bookmark", "gear", "circle-question" };   // 1.8: the bar on the left
         static readonly string[] PageNames = { "Index", "Inside files", "Saved searches", "Settings", "Search tips" };
         public Func<string, bool> Confirm;   // 1.4: tests answer the "delete?" questions (null = a message box)
         TextBlock contentLine;
-        ContentControl body; StackPanel nav;
+        ContentControl body; Rail rail; TextBlock title;
         TextBlock stateLine, countLine, memLine; Border progressFill, progressTrack; TextBox keyBox; TextBlock keyNote;
         readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         bool closingForReal;
@@ -42,33 +43,28 @@ namespace HallowFind
         public void CloseForReal() { closingForReal = true; tick.Stop(); Close(); }
         public void Go(string page) { if (Pages.Contains(page)) Page = page; Refresh(); }
 
-        // 1.3 (the Hallow Hub 2.28 look): text tabs on top with the accent underline, the one main action (Open search) on the
-        // right, the page under them on the background colour, and a slim status bar for the index at the bottom
+        // 1.8 (Graphite): the pages are icons in a bar on the left (Rail.cs) with Settings at its bottom; the page's title and the one
+        // main action (Open search) stay on top, the page scrolls under them, and a slim status line for the index is at the bottom
         FrameworkElement Build()
         {
             var g = new DockPanel();
-            var bar = new Border { BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 0, 16, 0) };
-            var top = new DockPanel { Height = 56 };
-            var brand = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 18, 0), ToolTip = "Hallow Find " + Program.Version };
-            try { var ico = Program.AppIcon(); if (ico != null) brand.Children.Add(new Image { Source = ico, Width = 22, Height = 22, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center }); } catch { }
-            brand.Children.Add(new TextBlock { Text = "HALLOW", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Accent.Brush, VerticalAlignment = VerticalAlignment.Center });
-            brand.Children.Add(new TextBlock { Text = " FIND", FontSize = 15, FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center });
-            DockPanel.SetDock(brand, Dock.Left); top.Children.Add(brand);
-            var open = new Button { Content = "Open search", Style = Ui.St("Accent"), Padding = new Thickness(14, 7, 16, 7), VerticalAlignment = VerticalAlignment.Center, ToolTip = "The search bar (" + (string.IsNullOrEmpty(c.HotkeyActive) ? "no hotkey" : c.HotkeyActive) + ")" };
-            open.Click += (s, e) => c.ShowSearch();
-            DockPanel.SetDock(open, Dock.Right); top.Children.Add(open);
-            nav = new StackPanel { Orientation = Orientation.Horizontal };
+            System.Windows.Media.ImageSource ico = null; try { ico = Program.AppIcon(); } catch { }
+            rail = new Rail(ico, "Hallow Find " + Program.Version); DockPanel.SetDock(rail, Dock.Left); g.Children.Add(rail);
             for (int i = 0; i < Pages.Length; i++)
             {
                 var id = Pages[i];
-                var b = new SwitchToggle { Content = PageNames[i].ToUpperInvariant(), Style = Ui.St("Tab"), Tag = id, ToolTip = PageNames[i] };
+                var b = new RailButton(PageNames[i], PageIcons[i], null) { Tag = id, Content = PageNames[i].ToUpperInvariant() };
                 b.Click += (s, e) => { Page = id; Refresh(); };
-                nav.Children.Add(b);
+                (id == "settings" ? rail.End : rail.Pages).Children.Add(b);
             }
-            top.Children.Add(nav);
-            bar.Child = top; DockPanel.SetDock(bar, Dock.Top); g.Children.Add(bar);
+            var open = new Button { Content = "Open search", Style = Ui.St("Accent"), Padding = new Thickness(14, 7, 16, 7), VerticalAlignment = VerticalAlignment.Center, ToolTip = "The search bar (" + (string.IsNullOrEmpty(c.HotkeyActive) ? "no hotkey" : c.HotkeyActive) + ")" };
+            open.Click += (s, e) => c.ShowSearch();
+            var top = new DockPanel { Height = 48, Margin = new Thickness(24, 10, 24, 0), MaxWidth = 812 };
+            DockPanel.SetDock(open, Dock.Right); top.Children.Add(open);
+            title = new TextBlock { FontSize = 22, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }; top.Children.Add(title);
+            DockPanel.SetDock(top, Dock.Top); g.Children.Add(top);
             // the slim status bar: what the index is doing (and how far), the counts on the right
-            var foot = new Border { Background = Ui.Res("Panel"), Padding = new Thickness(18, 0, 18, 0), Height = 30 };
+            var foot = new Border { Padding = new Thickness(24, 0, 24, 0), Height = 34 };
             var fd = new DockPanel();
             footCount = new TextBlock { FontSize = 11.5, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(footCount, Dock.Right); fd.Children.Add(footCount);
@@ -100,9 +96,9 @@ namespace HallowFind
         {
             if (body == null) return;
             if (IsVisible && Keyboard.FocusedElement is TextBox) { RefreshValues(); return; }
-            foreach (var b in nav.Children.OfType<ToggleButton>()) b.IsChecked = (string)b.Tag == Page;
+            foreach (var b in rail.Pages.Children.OfType<RailButton>().Concat(rail.End.Children.OfType<RailButton>())) b.IsChecked = (string)b.Tag == Page;
             stateLine = countLine = memLine = contentLine = null; progressFill = progressTrack = null; keyBox = null; keyNote = null;
-            var sp = new StackPanel { Margin = new Thickness(24, 22, 24, 24) };
+            var sp = new StackPanel { Margin = new Thickness(24, 0, 24, 24) };
             switch (Page)
             {
                 case "settings": SettingsPage(sp); break;
@@ -115,10 +111,10 @@ namespace HallowFind
             RefreshValues();
         }
 
-        static TextBlock H1(string text, string sub, StackPanel into)
+        TextBlock H1(string text, string sub, StackPanel into)
         {
-            into.Children.Add(new TextBlock { Text = text, FontSize = 22, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
-            var s = Ui.Small(sub ?? ""); s.Margin = new Thickness(0, 0, 0, 18); s.FontSize = 12.5; if (sub == null) s.Margin = new Thickness(0, 0, 0, 10); into.Children.Add(s); return s;
+            title.Text = text;   // 1.8: above the scrolling page, beside Open search
+            var s = Ui.Small(sub ?? ""); s.Margin = new Thickness(0, 0, 0, 18); s.FontSize = 12.5; if (sub == null) { s.Visibility = Visibility.Collapsed; into.Margin = new Thickness(24, 10, 24, 24); } into.Children.Add(s); return s;
         }
         static Border Note(string text, string icon, bool warn)
         {
@@ -133,7 +129,7 @@ namespace HallowFind
         // 1.3: a list row - icon and text; the row lights up under the mouse and its Remove button shows then (and with the keyboard)
         static Border ListRow(string icon, string text, string removeTip, Action remove)
         {
-            var row = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 1, 2, 1), Margin = new Thickness(-8, 0, -8, 0), Background = Brushes.Transparent, MinHeight = 34, Tag = "row" };
+            var row = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 2, 1), Margin = new Thickness(-8, 0, -8, 0), Background = Brushes.Transparent, MinHeight = 34, Tag = "row" };
             var line = new DockPanel();
             var rm = Ui.GhostIcon("trash-can", removeTip, remove); rm.Focusable = true; rm.Opacity = 0; rm.Tag = "Remove"; DockPanel.SetDock(rm, Dock.Right); line.Children.Add(rm);
             var ic = Icons.Make(icon, 13, Ui.Res("Muted")); ic.Margin = new Thickness(0, 0, 10, 0); ic.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(ic, Dock.Left); line.Children.Add(ic);
@@ -156,7 +152,7 @@ namespace HallowFind
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
             stateLine = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, MaxWidth = 560 };
             row.Children.Add(stateLine); st.Children.Add(row);
-            progressTrack = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Pal.B("#3A3248"), Margin = new Thickness(0, 6, 0, 6), HorizontalAlignment = HorizontalAlignment.Stretch };
+            progressTrack = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Pal.B("#292E35"), Margin = new Thickness(0, 6, 0, 6), HorizontalAlignment = HorizontalAlignment.Stretch };
             progressFill = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
             progressTrack.Child = progressFill; st.Children.Add(progressTrack);
             memLine = Ui.Small(""); st.Children.Add(memLine);
@@ -361,7 +357,7 @@ namespace HallowFind
         // a saved search: its name, the search under it; Run, Pin and Delete show under the mouse (and with the keyboard)
         Border SavedRow(SavedSearch s)
         {
-            var row = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 5, 2, 5), Margin = new Thickness(-8, 0, -8, 0), Background = Brushes.Transparent, MinHeight = 44, Tag = "row" };
+            var row = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 5, 2, 5), Margin = new Thickness(-8, 0, -8, 0), Background = Brushes.Transparent, MinHeight = 44, Tag = "row" };
             var line = new DockPanel();
             var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
             var run = Ui.GhostIcon("magnifying-glass", "Run it in the search bar", () => c.RunSaved(s));

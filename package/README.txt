@@ -1,9 +1,12 @@
-HALLOW FIND 1.7 - instant search for Windows 11
+HALLOW FIND 1.8 - instant search for Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+NEW IN 1.8
+- A new look: neutral black or clean white, rounder corners, the pages as icons in a slim bar on the left (hover for the name).
 
 NEW IN 1.7
 - Search inside files for exact words:  content: "total due"  finds those words next to each other, in that order. -draft

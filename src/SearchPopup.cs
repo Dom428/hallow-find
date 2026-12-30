@@ -114,7 +114,7 @@ namespace HallowFind
         {
             // 1.3 (the Hallow Hub 2.28 look): one calm card - a hairline edge, a soft shadow, no lines inside; the box, the filters as
             // quiet pills, the results, a slim footer on the panel colour
-            var card = new Border { Background = Ui.Res("Bg"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Margin = new Thickness(Pad),
+            var card = new Border { Background = Ui.Res("Bg"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Margin = new Thickness(Pad),
                 Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 3, Opacity = Look.IsLight ? 0.14 : 0.45, Color = Colors.Black } };
             var g = new Grid();
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -162,12 +162,12 @@ namespace HallowFind
             mid.ColumnDefinitions.Add(new ColumnDefinition()); mid.ColumnDefinitions.Add(new ColumnDefinition { Width = previewOn ? new GridLength(PreviewW) : new GridLength(0) });
             mid.Children.Add(sv);
             var php = previewHost.Parent as Panel; if (php != null) php.Children.Remove(previewHost);
-            previewHost.Background = Ui.Res("Panel"); previewHost.CornerRadius = new CornerRadius(8); previewHost.Margin = new Thickness(0, 6, 10, 8); previewHost.Padding = new Thickness(14, 12, 14, 12);
+            previewHost.Background = Ui.Res("Panel"); previewHost.CornerRadius = new CornerRadius(12); previewHost.Margin = new Thickness(0, 6, 10, 8); previewHost.Padding = new Thickness(14, 12, 14, 12);
             previewHost.Visibility = previewOn ? Visibility.Visible : Visibility.Collapsed; previewHost.MinHeight = previewOn ? 300 : 0;
             Grid.SetColumn(previewHost, 1); mid.Children.Add(previewHost);
             Grid.SetRow(mid, 2); g.Children.Add(mid);
             // footer
-            var foot = new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(0, 0, 9, 9), Padding = new Thickness(18, 7, 18, 8) };
+            var foot = new Border { Padding = new Thickness(18, 7, 18, 8) };
             var fd = new DockPanel { LastChildFill = true };
             var keys = footKeys = new TextBlock { Text = FootKeys, FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
             DockPanel.SetDock(keys, Dock.Right); fd.Children.Add(keys);
@@ -193,7 +193,7 @@ namespace HallowFind
         FrameworkElement BuildSaveBar()
         {
             var sbp = saveBar.Parent as Panel; if (sbp != null) sbp.Children.Remove(saveBar);
-            saveBar.Background = Ui.Res("Panel"); saveBar.CornerRadius = new CornerRadius(8); saveBar.Margin = new Thickness(14, 2, 14, 8); saveBar.Padding = new Thickness(12, 8, 8, 8);
+            saveBar.Background = Ui.Res("Panel"); saveBar.CornerRadius = new CornerRadius(12); saveBar.Margin = new Thickness(14, 2, 14, 8); saveBar.Padding = new Thickness(12, 8, 8, 8);
             var sp = new StackPanel();
             var d = new DockPanel();
             var lbl = new TextBlock { Text = "Save as", VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Res("Muted"), Margin = new Thickness(0, 0, 10, 0) };
@@ -243,7 +243,7 @@ namespace HallowFind
         FrameworkElement BuildRenameBar()
         {
             var rbp = renameBar.Parent as Panel; if (rbp != null) rbp.Children.Remove(renameBar);
-            renameBar.Background = Ui.Res("Panel"); renameBar.CornerRadius = new CornerRadius(8); renameBar.Margin = new Thickness(14, 2, 14, 8); renameBar.Padding = new Thickness(12, 8, 8, 8);
+            renameBar.Background = Ui.Res("Panel"); renameBar.CornerRadius = new CornerRadius(12); renameBar.Margin = new Thickness(14, 2, 14, 8); renameBar.Padding = new Thickness(12, 8, 8, 8);
             var sp = new StackPanel();
             var d = new DockPanel();
             var lbl = new TextBlock { Text = "Rename to", VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Res("Muted"), Margin = new Thickness(0, 0, 10, 0) };
@@ -395,7 +395,7 @@ namespace HallowFind
             placeholder.Text = scope == null ? "Search apps, files, settings - or type a sum" : "Search in this folder";
             if (scope == null) { scopeChip.Child = null; scopeChip.Visibility = Visibility.Collapsed; return; }
             scopeChip.Visibility = Visibility.Visible;
-            scopeChip.Background = Ui.Res("PanelHi"); scopeChip.BorderThickness = new Thickness(0); scopeChip.CornerRadius = new CornerRadius(8);   // 1.3: quiet
+            scopeChip.Background = Ui.Res("PanelHi"); scopeChip.BorderThickness = new Thickness(0); scopeChip.CornerRadius = new CornerRadius(12);   // 1.3: quiet
             scopeChip.Padding = new Thickness(9, 4, 4, 4); scopeChip.Margin = new Thickness(0, 0, 10, 0); scopeChip.VerticalAlignment = VerticalAlignment.Center;
             var spn = new StackPanel { Orientation = Orientation.Horizontal };
             var ic = Icons.Make("folder", 13, Ui.Res("Muted")); ic.VerticalAlignment = VerticalAlignment.Center; ic.Margin = new Thickness(0, 0, 6, 0); spn.Children.Add(ic);
@@ -585,7 +585,7 @@ namespace HallowFind
         // 1.3: a calm row - icon, name, a muted second line; the row's actions show under the mouse and on the selected row
         Border Row(Result it, int index)
         {
-            var b = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 6, 6), Margin = new Thickness(0, 1, 0, 1), MinHeight = 48, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            var b = new Border { CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 6, 6, 6), Margin = new Thickness(0, 1, 0, 1), MinHeight = 48, Background = Brushes.Transparent, Cursor = Cursors.Hand };
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) }); g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             FrameworkElement icon = null;
@@ -656,7 +656,7 @@ namespace HallowFind
         {
             if (k < 0 || k >= rows.Count) return;
             var b = rows[k]; bool on = k == sel, over = b.IsMouseOver || k == hover, many = marked.Count > 1, mk = many && marked.Contains(k);
-            b.Background = on || mk ? Ui.Res("PanelHi") : over ? Pal.Tint(Look.IsLight ? (byte)150 : (byte)110, "#2E2639") : Brushes.Transparent;
+            b.Background = on || mk ? Ui.Res("PanelHi") : over ? Pal.Tint(Look.IsLight ? (byte)150 : (byte)110, "#1F2329") : Brushes.Transparent;
             var g = b.Child as Grid; if (g == null) return;
             foreach (var sp in g.Children.OfType<StackPanel>())
                 foreach (var c in sp.Children.OfType<FrameworkElement>().ToList())
@@ -959,7 +959,8 @@ namespace HallowFind
             {
                 var img = new Image { Source = p.Image, MaxWidth = PreviewW - 30, MaxHeight = 220, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                sp.Children.Add(new Border { CornerRadius = new CornerRadius(6), ClipToBounds = true, Child = img, HorizontalAlignment = HorizontalAlignment.Left });
+                img.SizeChanged += (s, e) => img.Clip = new RectangleGeometry(new Rect(e.NewSize), 10, 10);
+                sp.Children.Add(img);
             }
             else if (p != null && p.Lines != null)
             {
@@ -999,7 +1000,7 @@ namespace HallowFind
         {
             var tb = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5, Foreground = Ui.Res("Text"), TextWrapping = TextWrapping.Wrap, Text = lines == null || lines.Count == 0 ? "(empty)" : string.Join("\n", lines.Take(22)) };
             var sv = new ScrollViewer { Content = tb, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
-            return new Border { Background = Ui.Res("Bg"), CornerRadius = new CornerRadius(6), Padding = new Thickness(9, 7, 4, 7), Margin = new Thickness(0, 0, 0, 12), MaxHeight = 260, Child = sv, Tag = "text-preview" };
+            return new Border { Background = Ui.Res("Bg"), CornerRadius = new CornerRadius(9), Padding = new Thickness(9, 7, 4, 7), Margin = new Thickness(0, 0, 0, 12), MaxHeight = 260, Child = sv, Tag = "text-preview" };
         }
         public void UpdateStatus()
         {

@@ -85,6 +85,7 @@ namespace HallowFind.Tests
                 Tests15.All(Ok);   // tests\FindTests15.cs (1.5: folder sizes, wildcards inside words, recently opened files in ranking)
                 Tests16.All(Ok);   // tests\FindTests16.cs (1.6: catch-up at start, regex pre-filter, OpenDocument / old .doc / .xls, rename / terminal / several results, saved search counts)
                 Tests17.All(Ok);   // tests\FindTests17.cs (1.7: exact words / left-out words / filters inside files, marked lines, .ppt, .xls numbers, .rtf, .epub, hostile files, 1.6's index)
+                Tests18.All(Ok);   // tests\FindTests18.cs (1.8: the new look - an icon for every page, the smallest window, neutral greys)
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -907,7 +908,7 @@ namespace HallowFind.Tests
             Ok(pages["index"].Any(t => t.Contains(" files ")), "index page: the counts");
             Ok(pages["index"].Contains("C:\\Users\\Alex\\Videos\\Raw footage"), "index page: Don't index these folders");
             Ok(pages["settings"].Contains("SEARCH BAR") && pages["tips"].Contains("FILES"), "settings and tips pages fill");
-            Ok(new[] { "INDEX", "INSIDE FILES", "SETTINGS", "SEARCH TIPS", "Open search" }.All(t => pages["tips"].Contains(t)) && pages["tips"].Any(t => t != null && t.Contains(" indexed") || t != null && t.Contains("up to date")), "1.3: text tabs, Open search and the index status bar on every page");
+            Ok(new[] { "INDEX", "INSIDE FILES", "SETTINGS", "SEARCH TIPS", "Open search" }.All(t => pages["tips"].Contains(t)) && pages["tips"].Any(t => t != null && t.Contains(" indexed") || t != null && t.Contains("up to date")), "1.3: the page names, Open search and the index status bar on every page");
             mw.CloseForReal();
             // the 1.2.1 fix still holds in the 1.3 look: a second notice in a row reuses the text without a crash
             var n = new Notice(); bool twice = true; try { n.SetMessage("check", "one"); n.SetMessage("copy", "two"); } catch { twice = false; }
